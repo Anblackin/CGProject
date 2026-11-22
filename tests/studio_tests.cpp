@@ -1207,7 +1207,81 @@ static void test_auto_measurement_reuses_frames_and_invalidates() {
     expect_pending();
 }
 
+static void test_canvas_brush_and_storm_drag_use_visible_surface_and_one_undo() {
+    StudioState state(make_solar_system_project(), "canvas-tools.json");
+    begin_studio_design_focus(state,5);while(state.camera_transition) advance_studio(state,.2);
+    auto input=make_studio_render_input(state);input.config.width=200;input.config.height=180;
+    auto frame=render_studio_frame(state,input);
+    const auto& d=state.session.project().bodies[5].design;
+    auto point=studio_surface_position(input,frame,5,{d.storm_longitude,d.storm_latitude});
+    assert(point);
+    const auto outline=studio_surface_outline(input,frame,5,{d.storm_longitude,d.storm_latitude},.2);
+    assert(std::count_if(outline.begin(),outline.end(),[](const auto& p){return p.has_value();})>20);
+    state.canvas_tool=StudioCanvasTool::MoveStorm;
+    assert(begin_studio_storm_drag(state,input,frame,int(point->x),int(point->y)));
+    const auto old=state.session.project().bodies[5].design.storm_longitude;
+    assert(move_studio_storm_drag(state,input,frame,int(point->x+12),int(point->y)));
+    assert(move_studio_storm_drag(state,input,frame,int(point->x+18),int(point->y)));
+    finish_studio_storm_drag(state);
+    const double moved=state.session.project().bodies[5].design.storm_longitude;
+    assert(std::abs(moved-old)>.001);
+    assert(undo_studio_edit(state));
+    assert(state.session.project().bodies[5].design.storm_longitude==old);
+    assert(redo_studio_edit(state));
+    assert(state.session.project().bodies[5].design.storm_longitude==moved);
+    state.inspect_pixel=true;
+    assert(!begin_studio_storm_drag(state,input,frame,int(point->x),int(point->y)));
+    assert(!state.storm_drag);
+}
+
+static void test_undo_across_planets_restores_a_usable_canvas_tool() {
+    StudioState s(make_solar_system_project(),"tool-history.json");
+    s.selected=3;auto earth=s.session.project();earth.bodies[3].design.relief=2;
+    assert(apply_studio_edit(s,earth,"Earth relief","earth"));s.history.finish();
+    s.selected=5;s.canvas_tool=StudioCanvasTool::MoveStorm;
+    auto jupiter=s.session.project();jupiter.bodies[5].design.storm_longitude=.6;
+    assert(apply_studio_edit(s,jupiter,"Move storm","jupiter"));s.history.finish();
+    assert(undo_studio_edit(s));assert(undo_studio_edit(s));
+    assert(s.selected==3 && s.canvas_tool==StudioCanvasTool::Sculpt);
+}
+
+static void test_venus_outline_follows_exposed_radar_surface() {
+    StudioState s(make_solar_system_project(),"venus-preview.json");
+    auto p=s.session.project();p.bodies[2].design.cloud_opacity=0;s.session.replace_project(p);
+    begin_studio_design_focus(s,2);while(s.camera_transition)advance_studio(s,.2);
+    auto input=make_studio_render_input(s);input.config.width=200;input.config.height=180;
+    auto frame=render_studio_frame(s,input);
+    int checked=0;
+    for(int y=30;y<150;y+=10)for(int x=30;x<170;x+=10) {
+        const auto at=y*200+x;if(frame.body_index[at]!=2)continue;
+        const auto point=studio_surface_position(input,frame,2,frame.surface_uv[at]);
+        if(!point)continue;
+        assert(std::hypot(point->x-(x+.5),point->y-(y+.5))<2);++checked;
+    }
+    assert(checked>20);
+}
+
+static void test_storm_drag_cancels_for_unrelated_edit_and_releases_off_body() {
+    StudioState s(make_solar_system_project(),"guarded-drag.json");
+    begin_studio_design_focus(s,5);while(s.camera_transition)advance_studio(s,.2);
+    auto input=make_studio_render_input(s);input.config.width=160;input.config.height=140;
+    auto frame=render_studio_frame(s,input);s.canvas_tool=StudioCanvasTool::MoveStorm;
+    const auto& d=s.session.project().bodies[5].design;
+    const auto point=studio_surface_position(input,frame,5,{d.storm_longitude,d.storm_latitude});assert(point);
+    assert(begin_studio_storm_drag(s,input,frame,int(point->x),int(point->y)));
+    assert(!move_studio_storm_drag(s,input,frame,-1,-1));assert(s.storm_drag);
+    auto next=s.session.project();next.bodies[5].design.band_warp=.4;
+    assert(apply_studio_edit(s,next,"Flow","jupiter"));
+    assert(!move_studio_storm_drag(s,input,frame,int(point->x+10),int(point->y)));
+    assert(!s.storm_drag);
+    assert(!begin_studio_storm_drag(s,input,frame,int(point->x),int(point->y)));
+}
+
 int main() {
+    test_storm_drag_cancels_for_unrelated_edit_and_releases_off_body();
+    test_undo_across_planets_restores_a_usable_canvas_tool();
+    test_venus_outline_follows_exposed_radar_surface();
+    test_canvas_brush_and_storm_drag_use_visible_surface_and_one_undo();
     test_old_frame_markers_do_not_relabel_a_changed_catalog();
     test_collision_demo_inspector_uses_its_temporary_initial_conditions();
     test_orbit_tab_does_not_paint_the_closeup();

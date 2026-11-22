@@ -19,6 +19,7 @@ namespace planet_sandbox {
 enum class StudioCameraDestination { Design, Overview, Simulation, DesignOverview, Camera };
 
 enum class StudioWorkflowStage { Overview, Design, Simulation, Collision, Transition };
+enum class StudioCanvasTool { Sculpt, MoveStorm };
 
 struct StudioWorkflow {
     StudioWorkflowStage stage = StudioWorkflowStage::Overview;
@@ -75,6 +76,7 @@ struct StudioFrameCache {
     std::string context_key;
     bool asynchronous = false;
     bool preview = false;
+    double request_to_display_ms = 0;
 };
 
 // Disclosure state follows the visible hierarchy: closing a parent also
@@ -155,6 +157,14 @@ struct StudioState {
     float sculpt_strength = 0.6f;
     SculptStroke sculpt_stroke;
     SculptHistory sculpt_history;
+    StudioCanvasTool canvas_tool = StudioCanvasTool::Sculpt;
+    struct StormDrag {
+        int body = -1;
+        std::uint64_t generation = 0, expected_revision = 0;
+        std::string group;
+        RenderCamera camera;
+    };
+    std::optional<StormDrag> storm_drag;
     struct SavedView {
         int selected = 0;
         RenderCamera camera;
@@ -177,6 +187,15 @@ struct StudioPixelRegion {
 StudioPixelRegion studio_pixel_region(const RenderFrame& frame, int pixel_x, int pixel_y,
                                       int cells);
 void draw_pixel_process(StudioState& state, const PixelTrace& trace);
+std::optional<Vec2> studio_surface_position(const StudioRenderInput& input, const RenderFrame& frame,
+                                            int body, Vec2 uv);
+std::vector<std::optional<Vec2>> studio_surface_outline(const StudioRenderInput& input,
+    const RenderFrame& frame, int body, Vec2 center, double radius);
+bool begin_studio_storm_drag(StudioState& state, const StudioRenderInput& displayed,
+                              const RenderFrame& frame, int x, int y);
+bool move_studio_storm_drag(StudioState& state, const StudioRenderInput& displayed,
+                             const RenderFrame& frame, int x, int y);
+void finish_studio_storm_drag(StudioState& state);
 
 StudioWorkflow studio_workflow(const StudioState& state);
 std::vector<StudioBodyMarker> studio_body_markers(const RenderFrame& frame, int body_count);

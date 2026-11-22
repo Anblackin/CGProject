@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <iostream>
 
 using namespace planet_sandbox;
 using namespace std::chrono_literals;
@@ -336,13 +337,40 @@ static void test_sculpt_stroke_reprojects_when_preview_dimensions_change() {
     assert(dabs.size() == 1 && dabs.front().x > 0.4 && dabs.front().y == 0.5);
 }
 
+static void test_expensive_preview_adapts_but_analysis_keeps_resolution() {
+    StudioState state(make_solar_system_project(), "adaptive.json");
+    state.render.width=128;state.render.height=96;state.preview_interacting=true;
+    StudioRenderPipeline pipeline([](const StudioRenderRequest& request) {
+        auto frame=render_scene(request.input.project,request.input.snapshot,request.input.config);
+        frame.render_ms=180;return frame;
+    });
+    pump_until(pipeline,state,0.0,[&]{return state.frame_cache.displayed_input.has_value();});
+    state.render.camera.yaw += .1;
+    pump_until(pipeline,state,.1,[&]{return state.frame_cache.displayed_input &&
+        state.frame_cache.displayed_input->config.camera.yaw==state.render.camera.yaw;});
+    assert(state.frame_cache.displayed_input->config.width < 64);
+    assert(state.frame_cache.displayed_input->config.preview_mesh);
+    state.preview_interacting=false;
+    pump_until(pipeline,state,1,[&]{return !state.frame_cache.preview;});
+    assert(state.frame_cache.displayed_input->config.width==128);
+    state.inspect_pixel=true;
+    pump_until(pipeline,state,1.1,[&]{return state.frame_cache.displayed_input &&
+        !state.frame_cache.displayed_input->config.preview_mesh;});
+    assert(state.frame_cache.displayed_input->config.width==128);
+}
+
 int main() {
+    std::cerr<<"Adaptive previews\n";
+    test_expensive_preview_adapts_but_analysis_keeps_resolution();
+    std::cerr<<"Seek and analysis\n";
     test_scene_seek_blocks_old_image_and_old_inflight_result();
     test_analysis_keeps_configured_sampling_during_camera_flight();
     test_worker_keeps_ui_free_and_replaces_pending_work();
     test_worker_reports_exceptions_and_continues();
     test_worker_shutdown_finishes_active_render();
+    std::cerr<<"Preview refinement\n";
     test_preview_refines_and_picking_matches_displayed_view();
+    std::cerr<<"Camera motion and timing\n";
     test_camera_motion_publishes_completed_frames_without_starving();
     test_async_measurement_has_fixed_quality_and_exact_sample_count();
     test_async_failure_keeps_ui_alive_and_retries_changed_input();

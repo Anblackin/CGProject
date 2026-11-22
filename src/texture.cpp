@@ -97,7 +97,8 @@ Texture load_texture(const std::string& path) {
     return texture;
 }
 
-std::array<double, 4> sample_texture(const Texture& texture, double u, double v, bool wrap_u) {
+template<class Pixels>
+std::array<double, 4> bilinear(const Pixels& texture, double u, double v, bool wrap_u, bool periodic = false) {
     if (texture.width <= 0 || texture.height <= 0 ||
         texture.rgba.size() != static_cast<std::size_t>(texture.width) * texture.height * 4 ||
         !std::isfinite(u) || !std::isfinite(v)) {
@@ -105,12 +106,14 @@ std::array<double, 4> sample_texture(const Texture& texture, double u, double v,
     }
     u = wrap_u ? u - std::floor(u) : std::clamp(u, 0.0, 1.0);
     v = std::clamp(v, 0.0, 1.0);
-    const double x = u * (texture.width - 1);
+    const double x = periodic && wrap_u ? u * texture.width - .5 : u * (texture.width - 1);
     const double y = v * (texture.height - 1);
-    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+    const int left=static_cast<int>(std::floor(x));
+    const int x0 = periodic && wrap_u ? (left%texture.width+texture.width)%texture.width : left;
+    const int y0 = static_cast<int>(y);
     const int x1 = wrap_u ? (x0 + 1) % texture.width : std::min(x0 + 1, texture.width - 1);
     const int y1 = std::min(y0 + 1, texture.height - 1);
-    const double fx = x - x0, fy = y - y0;
+    const double fx = x - std::floor(x), fy = y - y0;
     std::array<double, 4> color{};
     for (int channel = 0; channel < 4; ++channel) {
         const auto at = [&](int px, int py) {
@@ -120,6 +123,85 @@ std::array<double, 4> sample_texture(const Texture& texture, double u, double v,
                          (at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx) * fy;
     }
     return color;
+}
+
+std::array<double, 4> sample_texture(const Texture& texture, double u, double v, bool wrap_u) {
+    return bilinear(texture, u, v, wrap_u);
+}
+
+void build_texture_mips(Texture& texture, bool srgb) {
+    if (texture.width <= 0 || texture.height <= 0 ||
+        texture.rgba.size() != std::size_t(texture.width) * texture.height * 4)
+        throw std::invalid_argument("Invalid texture for mip generation");
+    texture.mips.clear();
+    static const auto decode=[] {
+        std::array<double,256> values{};
+        for(int i=0;i<256;++i)values[i]=std::pow(i/255.0,2.2);
+        return values;
+    }();
+    int width = texture.width, height = texture.height;
+    const auto* pixels = &texture.rgba;
+    while (width > 1 || height > 1) {
+        TextureMip next{(width + 1) / 2, (height + 1) / 2, {}};
+        next.rgba.resize(std::size_t(next.width) * next.height * 4);
+        for (int y = 0; y < next.height; ++y) for (int x = 0; x < next.width; ++x) {
+            double alpha = 0, count = 0; std::array<double, 3> color{};
+            for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) {
+                const int sx = 2 * x + dx, sy = 2 * y + dy;
+                if (sx >= width || sy >= height) continue;
+                const auto at = (std::size_t(sy) * width + sx) * 4;
+                const double a = (*pixels)[at + 3] / 255.0;
+                alpha += a; ++count;
+                for (int c = 0; c < 3; ++c) {
+                    const double value = (*pixels)[at + c] / 255.0;
+                    color[c] += (srgb ? decode[(*pixels)[at+c]] : value) * a;
+                }
+            }
+            const auto at = (std::size_t(y) * next.width + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                double value = alpha > 0 ? color[c] / alpha : 0;
+                if (srgb) value = std::pow(value, 1 / 2.2);
+                next.rgba[at + c] = std::uint8_t(std::round(std::clamp(value, 0.0, 1.0) * 255));
+            }
+            next.rgba[at + 3] = std::uint8_t(std::round(alpha / count * 255));
+        }
+        texture.mips.push_back(std::move(next));
+        width = texture.mips.back().width; height = texture.mips.back().height;
+        pixels = &texture.mips.back().rgba;
+    }
+}
+
+std::array<double, 4> sample_texture_filtered(const Texture& texture, double u, double v,
+                                              double lod, bool wrap_u) {
+    if (!std::isfinite(lod)) throw std::invalid_argument("Invalid texture footprint");
+    if (lod <= 0 || texture.mips.empty()) return sample_texture(texture, u, v, wrap_u);
+    lod = std::min(lod, double(texture.mips.size()));
+    const int low = int(lod), high = std::min(low + 1, int(texture.mips.size()));
+    const auto at = [&](int level) {
+        return level ? bilinear(texture.mips[level-1],u,v,wrap_u,true) : bilinear(texture,u,v,wrap_u,true);
+    };
+    auto a = at(low); const auto b = at(high);
+    for (int c = 0; c < 4; ++c) a[c] += (b[c] - a[c]) * (lod - low);
+    return a;
+}
+
+double sample_texture_alpha(const Texture& texture, double u, double v, double lod, bool wrap_u) {
+    if (!std::isfinite(lod) || !std::isfinite(u) || !std::isfinite(v) || texture.width<=0 || texture.height<=0 ||
+        texture.rgba.size()!=std::size_t(texture.width)*texture.height*4)
+        throw std::invalid_argument("Invalid alpha texture sample");
+    const auto sample=[&](const auto& level) {
+        double x=wrap_u?(u-std::floor(u))*level.width-.5:std::clamp(u,0.0,1.0)*(level.width-1);
+        double y=std::clamp(v,0.0,1.0)*(level.height-1);
+        const int left=int(std::floor(x)),a=wrap_u?(left%level.width+level.width)%level.width:left;
+        const int b=int(y),c=wrap_u?(a+1)%level.width:std::min(a+1,level.width-1),d=std::min(b+1,level.height-1);
+        const double fx=x-std::floor(x),fy=y-b;
+        const auto at=[&](int i,int j){return level.rgba[(std::size_t(j)*level.width+i)*4+3]/255.0;};
+        return (at(a,b)*(1-fx)+at(c,b)*fx)*(1-fy)+(at(a,d)*(1-fx)+at(c,d)*fx)*fy;
+    };
+    lod=std::clamp(lod,0.0,double(texture.mips.size()));
+    const int low=int(lod),high=std::min(low+1,int(texture.mips.size()));
+    const auto at=[&](int i){return i?sample(texture.mips[i-1]):sample(texture);};
+    const double a=at(low);return high==low?a:a+(at(high)-a)*(lod-low);
 }
 
 std::string solar_asset_path(BodyKind kind, AssetLayer layer) {
@@ -154,6 +236,7 @@ const Texture& solar_texture(BodyKind kind, AssetLayer layer) {
     auto found = cache.find(key);
     if (found == cache.end()) {
         found = cache.emplace(key, load_texture(solar_asset_path(kind, layer))).first;
+        build_texture_mips(found->second, layer != AssetLayer::Clouds && layer != AssetLayer::Height);
     }
     return found->second;
 }

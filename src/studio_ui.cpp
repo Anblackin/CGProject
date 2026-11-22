@@ -1,6 +1,7 @@
 #include "planet_sandbox/studio_ui.h"
 #include "planet_sandbox/studio_render_pipeline.h"
 #include "planet_sandbox/solar_system.h"
+#include "planet_sandbox/planet_visual.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,6 +96,8 @@ void start_camera_transition(StudioState& state, RenderCamera from, RenderCamera
 void select_body(StudioState& state, int index) {
     const int selected = std::clamp(index, 0, static_cast<int>(state.session.project().bodies.size()) - 1);
     if (selected != state.selected) {
+        finish_studio_storm_drag(state);
+        state.canvas_tool=StudioCanvasTool::Sculpt;
         if (state.design_view && state.session.project().solar_system) state.render.camera.zoom = 0.55;
         state.design_view = false;
         state.compare_baseline = false;
@@ -522,11 +525,27 @@ void edit_solar_design(StudioState& state) {
                    [](DesignOverrides& d, float v) { d.storm_latitude = std::clamp((90.0 - v) / 180.0, 0.08, 0.92); });
             slider("Storm aspect", current.storm_aspect, 0.5f, 2.0f,
                    [](DesignOverrides& d, float v) { d.storm_aspect = v; });
+            if (current.storm_influence==0) {
+                if (ImGui::Button("Enable local storm editing"))
+                    update("Local storm editing",[](DesignOverrides& d){d.storm_influence=.1;});
+            } else {
+                slider("Influence padding",current.storm_influence,.02f,.25f,
+                       [](DesignOverrides& d,float v){d.storm_influence=std::clamp(double(v),.02,.25);});
+            }
+            ImGui::SeparatorText("Canvas tool");
+            if (ImGui::RadioButton("Sculpt",state.canvas_tool==StudioCanvasTool::Sculpt)) {
+                finish_studio_storm_drag(state);state.canvas_tool=StudioCanvasTool::Sculpt;
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Move storm",state.canvas_tool==StudioCanvasTool::MoveStorm)) {
+                state.sculpt_stroke.end();state.canvas_tool=StudioCanvasTool::MoveStorm;
+                if(current.storm_influence==0)update("Local storm editing",[](DesignOverrides& d){d.storm_influence=.1;});
+            }
             if (kind == BodyKind::Neptune) {
                 slider("Storm relief", current.storm_relief, 0.0f, 3.0f,
                        [](DesignOverrides& d, float v) { d.storm_relief = v; });
             }
-            ImGui::TextWrapped("Moves the existing storm and surrounding cloud bands together.");
+            ImGui::TextWrapped("Drag the storm handle. Guides bound the affected latitudes; padding controls their edges. Near a half-turn move, longitude influence expands across the globe to keep the flow continuous.");
         }
     }
     if (state.design_view && ImGui::CollapsingHeader("Sculpt brush", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1133,23 +1152,32 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             ImGui::SetItemKeyOwner(key);
         }
     }
-    if (!state.camera_transition && mouse_over_scene) {
+    const bool brush_canvas = state.design_view && state.design_tab_active &&
+        state.session.mode()==SessionMode::Design && !state.inspect_pixel && !state.compare_modes &&
+        !state.pixel_tab_active && !state.compare_baseline && state.canvas_tool==StudioCanvasTool::Sculpt;
+    if (!state.camera_transition && mouse_over_scene && !state.storm_drag) {
         const float wheel = ImGui::GetIO().MouseWheel;
         if (wheel != 0.0f) {
+            if (brush_canvas && ImGui::GetIO().KeyShift) {
+                state.sculpt_radius=std::clamp(state.sculpt_radius*std::pow(1.12f,wheel),.12f,.8f);
+            } else if (brush_canvas && ImGui::GetIO().KeyCtrl) {
+                state.sculpt_strength=std::clamp(state.sculpt_strength+wheel*.05f,.02f,1.0f);
+            } else {
             const double minimum_zoom = state.design_view && state.session.project().solar_system
                 ? 0.4 : 0.08;
             state.render.camera.zoom = std::clamp(
                 state.render.camera.zoom * std::pow(0.88, wheel), minimum_zoom, 3.0);
+            }
         }
     }
     const bool design_canvas = state.design_view && state.session.project().solar_system &&
                                state.session.mode() == SessionMode::Design;
     const bool sculpting = design_canvas && state.design_tab_active && !state.inspect_pixel && !state.compare_modes &&
                            !state.pixel_tab_active &&
-                           !state.camera_transition;
+                           !state.camera_transition && state.canvas_tool==StudioCanvasTool::Sculpt;
     const ImGuiMouseButton rotate_button = design_canvas || state.inspect_pixel || state.pixel_tab_active
         ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-    if (!state.camera_transition && mouse_over_scene &&
+    if (!state.camera_transition && !state.storm_drag && mouse_over_scene &&
         ImGui::IsMouseDragging(rotate_button, 2.0f)) {
         const ImVec2 delta = ImGui::GetIO().MouseDelta;
         state.render.camera.yaw += delta.x * 0.006;
@@ -1163,6 +1191,77 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             state.frame_cache.displayed_input ? "Updating view..." : "Loading view...");
     }
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !frame_interactive) state.sculpt_stroke.end();
+    const auto& shown=state.frame_cache.displayed_input ? *state.frame_cache.displayed_input : input;
+    const auto pixel_mouse=[&]() {
+        if(!mouse_over_scene)return std::pair<int,int>{-1,-1};
+        const auto mouse=ImGui::GetMousePos();
+        int x=int((mouse.x-top_left.x)/size.x*image_width);
+        int y=int((mouse.y-top_left.y)/size.y*image_height);
+        if(flip_image_y)y=image_height-1-y;
+        return std::pair<int,int>{x,y};
+    };
+    const auto screen=[&](Vec2 p) {
+        return ImVec2(top_left.x+float(p.x)*fit,
+            top_left.y+float(flip_image_y?image_height-p.y:p.y)*fit);
+    };
+    const auto outline=[&](Vec2 uv,double radius,ImU32 color) {
+        const auto points=studio_surface_outline(shown,frame,state.selected,uv,radius);
+        for(std::size_t i=1;i<points.size();++i) if(points[i-1]&&points[i])
+            ImGui::GetWindowDrawList()->AddLine(screen(*points[i-1]),screen(*points[i]),color,1.6f);
+    };
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) finish_studio_storm_drag(state);
+    const bool storm_tool=design_canvas && state.design_tab_active && !state.compare_baseline &&
+        !state.compare_modes && !state.inspect_pixel && !state.pixel_tab_active && !state.camera_transition &&
+        state.canvas_tool==StudioCanvasTool::MoveStorm &&
+        (state.session.project().bodies[state.selected].kind==BodyKind::Jupiter ||
+         state.session.project().bodies[state.selected].kind==BodyKind::Neptune);
+    if(storm_tool && frame_interactive) {
+        const auto& d=shown.project.bodies[state.selected].design;
+        const Vec2 center{d.storm_longitude,d.storm_latitude};
+        if(const auto p=studio_surface_position(shown,frame,state.selected,center)) {
+            const auto at=screen(*p);auto* draw=ImGui::GetWindowDrawList();
+            outline(center,.08*std::max(.15,d.storm_scale),IM_COL32(247,195,102,230));
+            draw->AddCircle(at,8,IM_COL32(255,207,121,255),0,2);
+            draw->AddLine({at.x-12,at.y},{at.x+12,at.y},IM_COL32(255,207,121,255));
+            draw->AddLine({at.x,at.y-12},{at.x,at.y+12},IM_COL32(255,207,121,255));
+            draw->AddText({at.x+13,at.y-8},IM_COL32(255,222,168,255),"Drag storm");
+        } else ImGui::GetWindowDrawList()->AddText({top_left.x+10,top_left.y+48},
+            IM_COL32(255,222,168,255),"Storm is on the far side. Right drag to rotate.");
+        // Show the latitude corridor's boundaries, rather than suggesting that
+        // a moved photographed feature affects only a destination circle.
+        const auto kind=shown.project.bodies[state.selected].kind;
+        const auto support=solar_storm_support(kind,d);
+        const double low=support.lower_latitude,high=support.upper_latitude;
+        for(double v:{low,high}) {
+            std::optional<Vec2> previous;
+            for(int i=0;i<=96;++i) {
+                const auto p=studio_surface_position(shown,frame,state.selected,{i/96.0,v});
+                if(previous&&p) ImGui::GetWindowDrawList()->AddLine(screen(*previous),screen(*p),IM_COL32(245,188,94,100));
+                previous=p;
+            }
+        }
+        const auto [x,y]=pixel_mouse();
+        if(mouse_over_scene && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            begin_studio_storm_drag(state,shown,frame,x,y);
+        if(state.storm_drag && mouse_over_scene && ImGui::IsMouseDragging(ImGuiMouseButton_Left,1))
+            move_studio_storm_drag(state,shown,frame,x,y);
+    } else if(state.storm_drag) finish_studio_storm_drag(state);
+    if(frame_interactive && sculpting && !state.compare_baseline && mouse_over_scene) {
+        const auto [x,y]=pixel_mouse();
+        if(x>=0&&y>=0&&x<image_width&&y<image_height) {
+            const auto at=std::size_t(y)*image_width+x;
+            if(at<frame.body_index.size() && frame.body_index[at]==state.selected && frame.surface_uv[at].x>=0) {
+                const auto color=state.sculpt_mode==SculptMode::Raise?IM_COL32(105,238,193,240):
+                    state.sculpt_mode==SculptMode::Lower?IM_COL32(255,169,117,240):IM_COL32(153,193,255,240);
+                outline(frame.surface_uv[at],state.sculpt_radius,color);
+                const auto mouse=ImGui::GetMousePos();
+                ImGui::GetWindowDrawList()->AddCircleFilled(mouse,2.5f,color);
+                char hint[64];std::snprintf(hint,sizeof(hint),"%s  %.0f%%",state.sculpt_mode==SculptMode::Raise?"Raise":
+                    state.sculpt_mode==SculptMode::Lower?"Lower":"Smooth",state.sculpt_strength*100);
+                ImGui::GetWindowDrawList()->AddText({mouse.x+12,mouse.y+12},color,hint);
+            }
+        }
+    }
     if (frame_interactive && sculpting && !state.compare_baseline && mouse_over_scene &&
         ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const ImVec2 mouse = ImGui::GetMousePos();

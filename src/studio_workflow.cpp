@@ -29,6 +29,9 @@ StudioWorkflow studio_workflow(const StudioState& state) {
         result.stage = StudioWorkflowStage::Design;
         result.title = "Designing / " + name;
         result.hint = "Left drag: sculpt with the brush. Right drag: rotate. Scroll: zoom. Undo: Ctrl/Cmd+Z.";
+        if(state.canvas_tool==StudioCanvasTool::MoveStorm)
+            result.hint="Drag the storm handle to move it. Right drag: rotate. One drag is one Undo step.";
+        else result.hint += " Shift+scroll: brush size. Ctrl+scroll: strength.";
     } else {
         result.title = (state.session.project().solar_system ? "Solar system / " : "Body / ") + name;
         result.hint = "Click a planet or select its name to open its design. Drag empty space to rotate; scroll to zoom.";

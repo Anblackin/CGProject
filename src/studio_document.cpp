@@ -23,6 +23,10 @@ void sync_name(StudioState& state, const std::string& body_id = {}) {
         [&](const BodySpec& body) { return body.id == body_id; });
     if (found != bodies.end()) state.selected = static_cast<int>(found - bodies.begin());
     state.selected = std::clamp(state.selected, 0, static_cast<int>(bodies.size()) - 1);
+    const auto kind=bodies[state.selected].kind;
+    if(kind!=BodyKind::Jupiter && kind!=BodyKind::Neptune) {
+        finish_studio_storm_drag(state);state.canvas_tool=StudioCanvasTool::Sculpt;
+    }
     std::snprintf(state.name.data(), state.name.size(), "%s", bodies[state.selected].name.c_str());
 }
 
@@ -176,6 +180,7 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         state.sculpt_history.clear();
         state.sculpt_stroke.end();
         state.selected = 0;
+        finish_studio_storm_drag(state);state.canvas_tool=StudioCanvasTool::Sculpt;
         sync_name(state);
         if (state.recovery_writer) check_draft(state);
         state.notice = "Loaded";

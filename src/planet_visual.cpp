@@ -15,6 +15,63 @@ double stretch_latitude(double v, double center, double factor) {
     const double x = (v - center) / side;
     return center + side * factor * x / (1.0 + (factor - 1.0) * std::abs(x));
 }
+
+// Positive piecewise derivatives preserve order. Cubic Hermite interpolation
+// smooths the joins without folding the local source/destination corridor.
+double monotone_map(double x, const std::array<double, 5>& from, const std::array<double, 5>& to) {
+    if (x <= from[0] || x >= from[4]) return x;
+    std::array<double, 4> slope{}; std::array<double, 5> tangent{};
+    for (int i=0;i<4;++i) slope[i]=(to[i+1]-to[i])/(from[i+1]-from[i]);
+    tangent[0]=std::min(1.0,slope[0]);tangent[4]=std::min(1.0,slope[3]);
+    for(int i=1;i<4;++i) tangent[i]=2*slope[i-1]*slope[i]/(slope[i-1]+slope[i]);
+    int i=0;while(x>from[i+1] && i<3)++i;
+    const double h=from[i+1]-from[i],t=(x-from[i])/h;
+    return (2*t*t*t-3*t*t+1)*to[i]+(t*t*t-2*t*t+t)*h*tangent[i]+
+           (-2*t*t*t+3*t*t)*to[i+1]+(t*t*t-t*t)*h*tangent[i+1];
+}
+
+double compact_weight(double distance, double inner, double outer) {
+    if (distance<=inner) return 1;
+    if (distance>=outer) return 0;
+    const double t=(distance-inner)/(outer-inner);
+    return 1-t*t*(3-2*t);
+}
+
+Vec2 local_storm_uv(double u,double v,double source_u,double source_v,const DesignOverrides& d) {
+    const double size=std::max(.15,d.storm_scale),aspect=std::sqrt(d.storm_aspect);
+    const double base_u=.07,base_v=.055;
+    const double target_v=std::min(base_v*size/aspect,.7*std::min(d.storm_latitude,1-d.storm_latitude));
+    const double source_h=std::min(base_v,.7*std::min(source_v,1-source_v));
+    const double low=std::max(0.0,std::min(source_v-source_h,d.storm_latitude-target_v)-d.storm_influence);
+    const double high=std::min(1.0,std::max(source_v+source_h,d.storm_latitude+target_v)+d.storm_influence);
+    // Latitude first: an identity blend with a monotone map stays monotone.
+    const double longitude_distance=std::abs(std::remainder(u-d.storm_longitude,1.0));
+    const double longitude_weight=compact_weight(longitude_distance,.18,.49);
+    const double latitude=monotone_map(v,{low,d.storm_latitude-target_v,d.storm_latitude,
+                                         d.storm_latitude+target_v,high},
+                                       {low,source_v-source_h,source_v,source_v+source_h,high});
+    v+=(latitude-v)*longitude_weight;
+    const double target_u=source_u+std::remainder(d.storm_longitude-source_u,1.0);
+    double x=source_u+std::remainder(u-source_u,1.0);
+    // Unwrap onto one circle around the corridor midpoint. Its fixed endpoints
+    // remain less than one turn apart even for antipodal relocation.
+    const double middle=(source_u+target_u)*.5;
+    x=middle+std::remainder(u-middle,1.0);
+    const double margin=std::max(.01,(1-std::abs(target_u-source_u))*.45);
+    const double a=std::min(source_u,target_u)-margin,b=std::max(source_u,target_u)+margin;
+    const double source_w=std::min(base_u,margin*.8);
+    const double target_w=std::min(base_u*size*aspect,margin*.8);
+    const double mapped=monotone_map(x,{a,target_u-target_w,target_u,target_u+target_w,b},
+                                      {a,source_u-source_w,source_u,source_u+source_w,b});
+    const double latitude_weight=compact_weight(std::abs(v-source_v),source_h,
+                                                 std::min(.48,source_h+d.storm_influence));
+    // Near the antipode the shortest corridor changes direction. Expand its
+    // support to a full rotation continuously, so both half-turns agree.
+    const double delta=std::remainder(d.storm_longitude-source_u,1.0);
+    double full=std::clamp((std::abs(delta)-.35)/.15,0.0,1.0);
+    full=full*full*(3-2*full);
+    return {wrap(x+(mapped-x)*latitude_weight*(1-full)-delta*full),v};
+}
 } // namespace
 
 Vec2 solar_visual_uv(BodyKind kind, double u, double v, const DesignOverrides& d) {
@@ -28,6 +85,9 @@ Vec2 solar_visual_uv(BodyKind kind, double u, double v, const DesignOverrides& d
         const double source_v = kind == BodyKind::Jupiter ? 0.61 : 0.16;
         if (d.storm_longitude != source_u || d.storm_latitude != source_v ||
             d.storm_aspect != 1.0 || d.storm_scale != 1.0) {
+            if (d.storm_influence>0) {
+                const auto local=local_storm_uv(u,v,source_u,source_v,d);u=local.x;v=local.y;
+            } else {
             const double size = std::max(0.15, d.storm_scale);
             const double angle = pi * std::remainder(u - d.storm_longitude, 1.0);
             u = wrap(source_u + std::atan2(std::sin(angle) / (size * std::sqrt(d.storm_aspect)),
@@ -37,14 +97,20 @@ Vec2 solar_visual_uv(BodyKind kind, double u, double v, const DesignOverrides& d
             const double b = d.storm_latitude * (1.0 - source_v);
             v = a * v / (b + (a - b) * v);
             v = stretch_latitude(v, source_v, std::sqrt(d.storm_aspect) / size);
+            }
         }
     }
     if (v <= 0.0) return {u, 0.0};
     if (v >= 1.0) return {u, 1.0};
     if (d.band_warp > 0.0) {
         const double envelope = std::sin(pi * v);
-        v += d.band_warp * 0.025 * envelope * envelope *
-             (std::sin(6.0 * pi * u + 9.0 * v) + 0.35 * std::sin(14.0 * pi * u - 13.0 * v));
+        double flow=std::sin(6*pi*u+9*v)+.35*std::sin(14*pi*u-13*v);
+        if (d.storm_influence>0 && (kind==BodyKind::Jupiter || kind==BodyKind::Neptune)) {
+            const double su=kind==BodyKind::Jupiter?.37:.19,sv=kind==BodyKind::Jupiter?.61:.16;
+            const double anchor=std::sin(6*pi*su+9*sv)+.35*std::sin(14*pi*su-13*sv);
+            flow-=anchor*solar_storm_mask(kind,u,v);
+        }
+        v += d.band_warp * .025 * envelope * envelope * flow;
     }
     return {u, std::clamp(v, 0.0, 1.0)};
 }
@@ -55,6 +121,17 @@ double solar_storm_mask(BodyKind kind, double u, double v) {
     const double du = std::remainder(u - (jupiter ? 0.37 : 0.19), 1.0) / (jupiter ? 0.05 : 0.075);
     const double dv = (v - (jupiter ? 0.61 : 0.16)) / (jupiter ? 0.045 : 0.055);
     return std::exp(-0.5 * (du * du + dv * dv));
+}
+
+StormInfluenceBounds solar_storm_support(BodyKind kind,const DesignOverrides& d) {
+    const double source_u=kind==BodyKind::Jupiter?.37:.19;
+    if(std::abs(std::remainder(d.storm_longitude-source_u,1.0))>.35)return {0,1};
+    const double source_v=kind==BodyKind::Jupiter?.61:.16;
+    const double target_h=std::min(.055*std::max(.15,d.storm_scale)/std::sqrt(d.storm_aspect),
+                                  .7*std::min(d.storm_latitude,1-d.storm_latitude));
+    const double source_h=std::min(.055,.7*std::min(source_v,1-source_v));
+    return {std::max(0.0,std::min(source_v-source_h,d.storm_latitude-target_h)-d.storm_influence),
+            std::min(1.0,std::max(source_v+source_h,d.storm_latitude+target_h)+d.storm_influence)};
 }
 
 const VisualDetailMap& solar_detail_map(BodyKind kind, SolarShapeLayer layer) {
@@ -122,6 +199,15 @@ bool planet_blocks_light(VisualVector p, VisualVector l, double radius) {
     const double along = p.x * l.x + p.y * l.y + p.z * l.z;
     const double perpendicular = p.x * p.x + p.y * p.y + p.z * p.z - along * along;
     return along < 0.0 && perpendicular < radius * radius;
+}
+
+double planet_light_visibility(VisualVector p, VisualVector l, double radius, double footprint) {
+    const double along = p.x * l.x + p.y * l.y + p.z * l.z;
+    if (along >= 0) return 1;
+    const double distance = std::sqrt(std::max(0.0, p.x * p.x + p.y * p.y + p.z * p.z - along * along));
+    if (footprint <= 1e-10) return distance < radius ? 0 : 1;
+    const double t = std::clamp(.5 + (distance - radius) / footprint, 0.0, 1.0);
+    return t * t * (3 - 2 * t);
 }
 
 double ring_plane_radius(VisualVector p, VisualVector l, VisualVector n) {

@@ -53,6 +53,7 @@ add_library(planet_core
     src/texture.cpp
     src/solar_shape.cpp
     src/planet_visual.cpp
+    src/surface_mesh.cpp
     src/sculpt.cpp
     src/simulation.cpp
     src/demo_presets.cpp
@@ -117,6 +118,14 @@ else()
     target_compile_options(planet_visual_tests PRIVATE -UNDEBUG)
 endif()
 add_test(NAME planet_visual_tests COMMAND planet_visual_tests)
+add_executable(planet_experience_tests tests/experience_tests.cpp)
+target_link_libraries(planet_experience_tests PRIVATE planet_core)
+if(MSVC)
+    target_compile_options(planet_experience_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(planet_experience_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME planet_experience_tests COMMAND planet_experience_tests)
 add_test(NAME planet_aa_benchmark_smoke
     COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:planet_aa_benchmark>
             -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}
@@ -149,7 +158,7 @@ if(PLANET_BUILD_DESKTOP)
     target_link_libraries(imgui PUBLIC glfw)
 
     add_library(planet_studio_support STATIC
-        src/studio_ui.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
+        src/studio_ui.cpp src/studio_canvas.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
         src/project_history.cpp src/project_recovery.cpp src/studio_document.cpp)
     target_link_libraries(planet_studio_support PUBLIC planet_core imgui Threads::Threads)
 

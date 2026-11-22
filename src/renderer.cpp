@@ -49,6 +49,7 @@ RenderFrame render_comparison_scene(const Project& project, const SceneSnapshot&
     combined.image.rgb.resize(pixels * 3);
     combined.body_index.resize(pixels);
     combined.surface_uv.resize(pixels);
+    combined.surface_cloud.resize(pixels);
     combined.sample_surface_variation.resize(pixels);
     combined.shade_evaluations = left_frame.shade_evaluations + right_frame.shade_evaluations;
     combined.panel_shade_evaluations = {left_frame.shade_evaluations,
@@ -69,6 +70,8 @@ RenderFrame render_comparison_scene(const Project& project, const SceneSnapshot&
                         combined.body_index.begin() + destination);
             std::copy_n(frame.surface_uv.begin() + source, config.width,
                         combined.surface_uv.begin() + destination);
+            if(!frame.surface_cloud.empty())std::copy_n(frame.surface_cloud.begin()+source,config.width,
+                                                        combined.surface_cloud.begin()+destination);
             std::copy_n(frame.sample_surface_variation.begin() + source, config.width,
                         combined.sample_surface_variation.begin() + destination);
         }

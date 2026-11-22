@@ -162,6 +162,9 @@ static void test_cloud_precision_regressions() {
     }};
     for(const auto& probe:probes) {
         auto c=scene.config;c.sampling=probe.mode;c.trace_x=probe.x;c.trace_y=probe.y;
+        // These fixtures isolate subpixel interpolation against the original
+        // unfiltered 20-bit reference; filtering has separate energy regressions.
+        c.filter_shading=false;
         const auto frame=render_scene(scene.project,scene.snapshot,c);
         check_pixel_process(*frame.trace);
         const auto found=std::find_if(frame.trace->events.begin(),frame.trace->events.end(),

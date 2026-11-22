@@ -98,12 +98,15 @@ struct RenderConfig {
     int trace_x = -1;
     int trace_y = -1;
     bool trace_process = true; // Only applies to a selected pixel; disable for timing.
+    bool filter_shading = true;
+    bool preview_mesh = false;
 };
 
 struct RenderFrame {
     Image image;
     std::vector<int> body_index;
     std::vector<Vec2> surface_uv;
+    std::vector<std::uint8_t> surface_cloud;
     std::vector<std::uint8_t> sample_surface_variation;
     std::optional<PixelTrace> trace;
     std::uint64_t shade_evaluations = 0;

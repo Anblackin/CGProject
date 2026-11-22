@@ -5,6 +5,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <chrono>
 
 namespace planet_sandbox {
 
@@ -21,6 +22,7 @@ struct StudioRenderRequest {
     bool right_first = false;
     bool measuring = false;
     bool preview = false;
+    std::chrono::steady_clock::time_point submitted_at{};
 };
 
 struct StudioRenderResult {

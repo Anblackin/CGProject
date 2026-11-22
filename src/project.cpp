@@ -87,6 +87,8 @@ Project read_project(std::istream& input) {
                 body.design.storm_longitude = design.value("storm_longitude", body.design.storm_longitude);
                 body.design.storm_latitude = design.value("storm_latitude", body.design.storm_latitude);
                 body.design.storm_aspect = design.value("storm_aspect", body.design.storm_aspect);
+                // Existing projects preserve the previous global warp until opted in.
+                body.design.storm_influence = design.value("storm_influence", 0.0);
             }
         }
         if (item.contains("appearance")) {
@@ -153,7 +155,8 @@ void write_project(std::ostream& output, const Project& project) {
                 {"band_warp", body.design.band_warp},
                 {"storm_longitude", body.design.storm_longitude},
                 {"storm_latitude", body.design.storm_latitude},
-                {"storm_aspect", body.design.storm_aspect}
+                {"storm_aspect", body.design.storm_aspect},
+                {"storm_influence", body.design.storm_influence}
             };
             if (!body.design.sculpt_visible.empty()) {
                 item["overrides"]["sculpt_visible"] = body.design.sculpt_visible;
@@ -239,7 +242,8 @@ void validate_project(const Project& project) {
                 !std::isfinite(d.band_warp) || d.band_warp < 0.0 || d.band_warp > 1.0 ||
                 !std::isfinite(d.storm_longitude) || d.storm_longitude < 0.0 || d.storm_longitude > 1.0 ||
                 !std::isfinite(d.storm_latitude) || d.storm_latitude < 0.08 || d.storm_latitude > 0.92 ||
-                !std::isfinite(d.storm_aspect) || d.storm_aspect < 0.5 || d.storm_aspect > 2.0) {
+                !std::isfinite(d.storm_aspect) || d.storm_aspect < 0.5 || d.storm_aspect > 2.0 ||
+                !std::isfinite(d.storm_influence) || d.storm_influence < 0.0 || d.storm_influence > 0.25) {
                 throw std::invalid_argument("Invalid fixed body identity or design override");
             }
         }

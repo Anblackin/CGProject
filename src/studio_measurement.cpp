@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <type_traits>
 #include <utility>
+#include <cmath>
 
 namespace planet_sandbox {
 namespace {
@@ -24,6 +25,7 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
     add(input.project.view_extent); add(input.project.display_scale);
     const auto& config = input.config;
     add(config.width); add(config.height);
+    add(config.filter_shading); add(config.preview_mesh);
     add(config.camera.yaw); add(config.camera.pitch); add(config.camera.zoom);
     point(config.camera.target);
     add(state.compare_modes ? state.compare_left : config.sampling);
@@ -158,6 +160,7 @@ struct StudioRenderPipeline::Impl {
     std::uint64_t submitted = 0;
     std::uint64_t published = 0;
     bool in_flight = false;
+    double preview_scale = .5;
 
     explicit Impl(StudioRenderWorker::RenderFunction render) : worker(std::move(render)) {}
 };
@@ -205,6 +208,12 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
                 }
                 state.notice = pipeline.error_notice;
             } else {
+                if (completed->request.preview && completed->frame->render_ms > 0) {
+                    const double previous = double(completed->request.input.config.width) / input.config.width;
+                    pipeline.preview_scale = std::clamp(previous * std::sqrt(45.0 / completed->frame->render_ms), .25, .5);
+                }
+                cache.request_to_display_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - completed->request.submitted_at).count();
                 if (completed->request.measuring && state.measurement.running &&
                     completed->request.measurement_key == full_key) {
                     record_measurement(state.measurement, *completed->frame);
@@ -236,9 +245,10 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
     request.measuring = state.measurement.running;
     if (request.measuring) request.input.config.trace_process = false;
     if (preview) {
-        request.input.config.width = std::max(1, input.config.width / 2);
-        request.input.config.height = std::max(1, input.config.height / 2);
+        request.input.config.width = std::max(1, int(input.config.width * pipeline.preview_scale));
+        request.input.config.height = std::max(1, int(input.config.height * pipeline.preview_scale));
         request.input.config.sampling = SamplingMode::Single;
+        request.input.config.preview_mesh = true;
     }
     request.key = measurement_key(state, request.input) + context;
     request.key.append(reinterpret_cast<const char*>(&input.config.trace_x), sizeof(int));
@@ -249,6 +259,7 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
     if (request.key != pipeline.failed_key &&
         (request.key != pipeline.last_key || (state.measurement.running && !pipeline.in_flight))) {
         pipeline.last_key = request.key;
+        request.submitted_at = std::chrono::steady_clock::now();
         pipeline.submitted = pipeline.worker.submit(std::move(request));
         pipeline.in_flight = true;
     } else if (request.key == pipeline.failed_key) {

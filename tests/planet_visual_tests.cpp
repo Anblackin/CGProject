@@ -201,6 +201,7 @@ static void test_shadow_geometry_and_extreme_storm_mapping() {
     for (auto kind : {BodyKind::Jupiter, BodyKind::Neptune}) {
         for (double target : {.08, .92}) for (double aspect : {.5, 2.0}) for (double size : {0.0, 3.0}) {
             auto design = baseline_design(kind);
+            design.storm_influence = 0; // Preserve the legacy scalar-order contract.
             design.storm_latitude = target; design.storm_longitude = .99;
             design.storm_aspect = aspect; design.storm_scale = size; design.band_warp = 1;
             // Every latitude line stays ordered: moving a storm cannot fold or duplicate it.
