@@ -84,7 +84,7 @@ void prepare_measurement(StudioState& state, const std::string& key, double now_
     if (result.waiting && !state.preview_interacting && now_seconds - result.stable_since >=
                            StudioRenderMeasurement::settle_seconds) {
         result.waiting = false;
-        result.running = true;
+        result.running = result.started = true;
     }
 }
 
@@ -130,7 +130,54 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     return key;
 }
 
+// Run on the UI thread, only after an explicit request. The frame may be
+// older than the desired camera even when its render context still matches.
+bool apply_difference(StudioState& state, const std::string& desired_key) {
+    auto& diff = state.differences;
+    if (diff.key.empty()) return false;
+    if (!state.compare_modes || diff.key != desired_key) {
+        diff = {};
+        return false;
+    }
+    const auto& cache = state.frame_cache;
+    if (!diff.pending || !cache.frame || cache.preview ||
+        cache.comparison_key != desired_key || state.measurement.running ||
+        (state.measurement.waiting && state.measurement.started)) return false;
+
+    const auto& frame = *cache.frame;
+    if (!cache.displayed_input || !studio_has_comparison_pixels(frame) ||
+        frame.image.width / 2 != cache.displayed_input->config.width ||
+        frame.image.height != cache.displayed_input->config.height) return false;
+    if (!diff.candidates) {
+        diff.candidates = studio_difference_candidates(frame);
+        ++state.difference_scan_count;
+    }
+    diff.pending = false;
+    diff.showing_empty_result = diff.candidates->empty();
+    if (diff.showing_empty_result) return false;
+    const int next = (diff.index + 1) % static_cast<int>(diff.candidates->size());
+    const auto& hit = (*diff.candidates)[next];
+    const int width = frame.image.width / 2;
+    const bool on_right = state.selected_pixel_x >= width && state.selected_pixel_x < frame.image.width &&
+        state.selected_pixel_y >= 0 && state.selected_pixel_y < frame.image.height;
+    select_studio_pixel(state, (on_right ? width : 0) + hit.x, hit.y);
+    diff.index = next;
+    return true;
+}
+
 } // namespace
+
+void request_studio_difference(StudioState& state) {
+    if (!state.compare_modes) return;
+    // Sidebar controls can change after the frontend has prepared this frame.
+    auto key = measurement_key(state, make_studio_render_input(state));
+    auto& diff = state.differences;
+    if (diff.key != key) {
+        diff = {};
+        diff.key = std::move(key);
+    }
+    diff.pending = true;
+}
 
 const RenderFrame& update_studio_frame(StudioState& state, const StudioRenderInput& input,
                                        double now_seconds) {
@@ -140,12 +187,16 @@ const RenderFrame& update_studio_frame(StudioState& state, const StudioRenderInp
     const auto key = measurement_key(state, input);
     prepare_measurement(state, key, now_seconds);
     RenderConfig config = input.config;
+    if (apply_difference(state, key)) {
+        config.trace_x = state.selected_pixel_x;
+        config.trace_y = state.selected_pixel_y;
+    }
     if (result.running) config.trace_process = false;
     const bool needs_process = config.trace_x >= 0 && config.trace_process;
     const bool has_process = cache.frame && cache.frame->trace && cache.frame->trace->process_recorded;
 
     const bool needs_render = !cache.frame || cache.input_key != key || result.running ||
-        cache.trace_x != input.config.trace_x || cache.trace_y != input.config.trace_y ||
+        cache.trace_x != config.trace_x || cache.trace_y != config.trace_y ||
         needs_process != has_process;
     if (needs_render) {
         // The timed image is the displayed image: no extra benchmark render.
@@ -159,8 +210,10 @@ const RenderFrame& update_studio_frame(StudioState& state, const StudioRenderInp
             : render_scene(input.project, input.snapshot, config);
         cache.displayed_input = input;
         cache.input_key = key;
-        cache.trace_x = input.config.trace_x;
-        cache.trace_y = input.config.trace_y;
+        cache.comparison_key = state.compare_modes ? key : std::string{};
+        cache.trace_x = config.trace_x;
+        cache.trace_y = config.trace_y;
+        cache.displayed_input->config = config;
         ++cache.render_count;
         if (result.running) {
             record_measurement(result, *cache.frame);
@@ -234,6 +287,9 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
                 cache.displayed_input = std::move(completed->request.input);
                 cache.context_key = context;
                 cache.input_key = completed->request.key;
+                if (completed->request.compare_modes && !completed->request.preview)
+                    cache.comparison_key = std::move(completed->request.measurement_key);
+                else cache.comparison_key.clear();
                 cache.preview = completed->request.preview;
                 ++cache.render_count;
                 pipeline.published = completed->request.serial;
@@ -247,6 +303,10 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
 
     StudioRenderRequest request;
     request.input = input;
+    if (apply_difference(state, full_key)) {
+        request.input.config.trace_x = state.selected_pixel_x;
+        request.input.config.trace_y = state.selected_pixel_y;
+    }
     request.context_key = context;
     request.measurement_key = full_key;
     request.preview = preview;
@@ -261,9 +321,11 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
         request.input.config.height = std::max(1, input.config.height / 2);
         request.input.config.sampling = SamplingMode::Single;
     }
-    request.key = measurement_key(state, request.input) + context;
-    request.key.append(reinterpret_cast<const char*>(&input.config.trace_x), sizeof(int));
-    request.key.append(reinterpret_cast<const char*>(&input.config.trace_y), sizeof(int));
+    // Only an interactive preview changes image inputs after full_key was built.
+    request.key = preview ? measurement_key(state, request.input) : full_key;
+    request.key += context;
+    request.key.append(reinterpret_cast<const char*>(&request.input.config.trace_x), sizeof(int));
+    request.key.append(reinterpret_cast<const char*>(&request.input.config.trace_y), sizeof(int));
     const bool process = request.input.config.trace_x >= 0 && request.input.config.trace_process;
     request.key.append(reinterpret_cast<const char*>(&process), sizeof(process));
     if (request.key != pipeline.failed_key) pipeline.failed_key.clear();
@@ -274,6 +336,7 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
         pipeline.in_flight = true;
     } else if (request.key == pipeline.failed_key) {
         state.measurement.waiting = state.measurement.running = false;
+        state.differences.pending = false;
     }
 
     if (!cache.frame) {
