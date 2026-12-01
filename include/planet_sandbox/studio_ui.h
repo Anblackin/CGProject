@@ -53,6 +53,7 @@ struct StudioRenderMeasurement {
     static constexpr double settle_seconds = 0.25;
     bool waiting = false;
     bool running = false;
+    bool started = false; // Includes a timed run paused by pointer interaction.
     bool ready = false;
     int completed_runs = 0;
     double stable_since = 0.0;
@@ -77,6 +78,8 @@ struct StudioFrameCache {
     std::uint64_t render_count = 0;
     std::optional<StudioRenderInput> displayed_input;
     std::string context_key;
+    // Image identity of the published full-quality sampling comparison.
+    std::string comparison_key;
     bool asynchronous = false;
     bool preview = false;
 };
@@ -97,6 +100,26 @@ struct StudioPixelDisclosure {
         close_shading();
     }
     void close_details() { details = false; close_history(); }
+};
+
+struct StudioDifferencePixel {
+    int x, y; // Panel-local source coordinates.
+    double score;
+};
+
+struct StudioDifferences {
+    std::string key;
+    std::optional<std::vector<StudioDifferencePixel>> candidates;
+    int index = -1;
+    bool pending = false;
+    bool showing_empty_result = false;
+
+    bool is_open() const { return pending || index >= 0 || showing_empty_result; }
+    void dismiss() {
+        pending = false;
+        index = -1;
+        showing_empty_result = false;
+    }
 };
 
 struct StudioState {
@@ -149,6 +172,8 @@ struct StudioState {
     int selected_pixel_y = -1;
     int pixel_region_size = 9;
     StudioPixelDisclosure pixel_disclosure;
+    StudioDifferences differences;
+    std::uint64_t difference_scan_count = 0;
     // Body, requested pixel, Inspect/Compare, and sampling modes. Render refreshes
     // do not change this target, so timing and animation cannot close the panel.
     std::array<int, 8> pixel_inspector_target{};
@@ -196,6 +221,11 @@ struct StudioPixelRegion {
 };
 StudioPixelRegion studio_pixel_region(const RenderFrame& frame, int pixel_x, int pixel_y,
                                       int cells);
+bool studio_has_comparison_pixels(const RenderFrame& frame);
+std::vector<StudioDifferencePixel> studio_difference_candidates(const RenderFrame& frame,
+                                                               double threshold = 0.01);
+void request_studio_difference(StudioState& state);
+void select_studio_pixel(StudioState& state, int x, int y);
 void draw_pixel_process(StudioState& state, const PixelTrace& trace);
 
 StudioWorkflow studio_workflow(const StudioState& state);

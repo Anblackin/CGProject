@@ -273,6 +273,79 @@ struct StudioUiTest {
     }
 };
 
+static void test_difference_controls_and_pending_trace() {
+    StudioUiTest ui;
+    auto& state = ui.state;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ImGuiID exit_button = 0;
+    for (ImGuiWindow* window : GImGui->Windows) {
+        if (std::strstr(window->Name, "/##scene_")) exit_button = window->GetID("Exit");
+    }
+    assert(exit_button);
+    capture_studio_design_reference(state);
+    state.compare_design = true;
+    assert(ui.text().find("Find difference") == std::string::npos);
+    assert(state.frame_cache.frame->panel_count == 2);
+    state.compare_modes = state.inspect_pixel = state.select_pixel_tab = true;
+    select_studio_pixel(state, 80, 12);
+    ui.draw(); ui.draw();
+    assert(ui.text().find("Find difference") != std::string::npos);
+    request_studio_difference(state);
+    ui.draw();
+    assert(state.differences.index == 0);
+    assert(ui.text().find("Next difference") != std::string::npos);
+    const int first_x = state.selected_pixel_x, first_y = state.selected_pixel_y;
+    for (int i = 0; i < 100 && !state.measurement.ready; ++i) ui.draw();
+    assert(state.measurement.ready);
+    request_studio_difference(state);
+    ui.draw(); ui.draw();
+    assert(state.differences.index == 1 && ui.text().find("[ Exit ]") != std::string::npos);
+    const int next_x = state.selected_pixel_x, next_y = state.selected_pixel_y;
+    const auto renders = state.frame_cache.render_count;
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true); ui.draw();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false); ui.draw();
+    assert(state.differences.index == 1 && state.selected_pixel_x == next_x &&
+           state.selected_pixel_y == next_y);
+    ImGui::ActivateItemByID(exit_button); ui.draw();
+    const auto dismissed = ui.text();
+    assert(dismissed.find("[ Exit ]") == std::string::npos &&
+           dismissed.find("Find difference") != std::string::npos);
+    assert(!state.differences.is_open() && state.compare_modes && state.inspect_pixel);
+    assert(state.selected_pixel_x == next_x && state.selected_pixel_y == next_y);
+    assert(state.frame_cache.render_count == renders && state.difference_scan_count == 1);
+    request_studio_difference(state);
+    ui.draw();
+    assert(state.differences.index == 0 && state.selected_pixel_x == first_x &&
+           state.selected_pixel_y == first_y && state.difference_scan_count == 1);
+
+    ui.hold_frame = true; // The selected pixel changes before the worker replies.
+    const auto old_trace = *state.frame_cache.frame->trace;
+    select_studio_pixel(state, old_trace.x, old_trace.y + 1);
+    ui.draw();
+    assert(!state.pixel_disclosure.details && state.differences.index == -1);
+    state.pixel_disclosure.details = true;
+    const auto pending = ui.text();
+    assert(pending.find("Updating pixel...") != std::string::npos);
+    assert(pending.find("Left RGB") == std::string::npos &&
+           pending.find("Processing history") == std::string::npos);
+    ui.hold_frame = false;
+    const auto ready = ui.text();
+    assert(ready.find("Left RGB") != std::string::npos);
+    assert(state.frame_cache.frame->trace->y == old_trace.y + 1);
+    assert(state.difference_scan_count == 1);
+
+    state.compare_left = state.compare_right;
+    ui.draw();
+    request_studio_difference(state);
+    assert(ui.text().find("No noticeable difference in this view") != std::string::npos);
+    ImGui::ActivateItemByID(exit_button); ui.draw();
+    assert(ui.text().find("No noticeable difference in this view") == std::string::npos);
+    request_studio_difference(state);
+    assert(ui.text().find("No noticeable difference in this view") != std::string::npos);
+    assert(state.difference_scan_count == 2);
+}
+
+
 static void test_inspector_switches_from_pixel_to_simulation_and_back() {
     StudioUiTest ui;
     const auto design = ui.project_text();
@@ -1864,7 +1937,66 @@ static void test_simulation_modes_keep_theoretical_initial_conditions() {
     assert(dated.session.project().bodies[3].position.x == make_solar_system_project().bodies[3].position.x);
 }
 
+static void test_difference_candidates() {
+    RenderFrame frame;
+    frame.panel_count = 2;
+    auto blank = [&](int w, int h) {
+        frame.image = {2*w, h, std::vector<std::uint8_t>(6*w*h)};
+    };
+    auto gray = [&](int x, int y, int v, bool right = true) {
+        const int col = x + (right ? frame.image.width / 2 : 0);
+        std::fill_n(frame.image.rgb.begin() + (frame.image.width*y + col)*3, 3, v);
+    };
+    auto expect = [&](std::vector<std::pair<int,int>> coords, double threshold = 0.001) {
+        const auto hits = studio_difference_candidates(frame, threshold);
+        assert(hits.size() == coords.size());
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            assert(hits[i].x == coords[i].first && hits[i].y == coords[i].second);
+            assert(hits[i].score > 0 && hits[i].score >= threshold);
+        }
+    };
+    blank(27,9);
+    gray(4,4,240); gray(5,4,200); gray(13,4,160);
+    expect({{4,4},{13,4}});
+    gray(4,4,240,false); gray(5,4,200,false); gray(13,4,160,false);
+    gray(4,4,0); gray(5,4,0); gray(13,4,0);
+    expect({{4,4},{13,4}});
+    blank(27,9);
+    gray(0,0,255); gray(9,0,220); gray(26,8,255);
+    expect({{0,0},{26,8}},1.0);
+    expect({{0,0},{26,8}});
+    blank(54,27);
+    for (int x : {4,13,22,31,40}) gray(x,13,255);
+    gray(53,0,255);
+    expect({{53,0},{4,13},{13,13},{22,13},{31,13}});
+    blank(3,2);
+    expect({},0.0);
+    gray(2,1,255);
+    expect({{2,1}},1.0);
+    gray(2,1,254);
+    expect({},1.0);
+    frame.image.rgb.pop_back();
+    expect({});
+    frame.image.width = 5;
+    expect({});
+    frame.image.width = std::numeric_limits<int>::max()-1;
+    frame.image.height = std::numeric_limits<int>::max();
+    expect({});
+    blank(1,1);
+    frame.image.rgb = {255,0,128, 0,64,128};
+    const double expected_score = (1.0 + std::pow(64.0/255.0, 2.2)) / 3.0;
+    const auto mixed = studio_difference_candidates(frame);
+    assert(mixed.size() == 1 && std::abs(mixed.front().score - expected_score) < 1e-14);
+    expect({{0,0}}, mixed.front().score);
+    expect({}, std::nextafter(mixed.front().score, 1.0));
+    frame.panel_count = 1;
+    expect({});
+}
+
+
 int main() {
+    test_difference_candidates();
+    test_difference_controls_and_pending_trace();
     test_running_loaded_dated_project_preserves_diy_physics();
     test_simulation_modes_keep_theoretical_initial_conditions();
     test_observed_year_spatial_follow_and_analysis();

@@ -258,6 +258,16 @@ ImVec4 display_color(const std::array<double, 3>& linear) {
     return {channel(linear[0]), channel(linear[1]), channel(linear[2]), 1.0f};
 }
 
+bool trace_matches_selection(const StudioState& state, const RenderFrame& frame) {
+    if (!frame.trace || frame.trace->x != state.selected_pixel_x ||
+        frame.trace->y != state.selected_pixel_y) return false;
+    if (!state.compare_modes) return true;
+    return frame.panel_count == 2 && frame.panel_sampling[0] == state.compare_left &&
+        frame.panel_sampling[1] == state.compare_right &&
+        (!state.frame_cache.asynchronous ||
+         state.frame_cache.comparison_key == state.measurement.input_key);
+}
+
 void draw_pixel_inspector(StudioState& state, const RenderFrame& frame) {
     ImGui::SeparatorText("Pixel zoom");
     ImGui::SetNextItemWidth(100.0f);
@@ -275,7 +285,8 @@ void draw_pixel_inspector(StudioState& state, const RenderFrame& frame) {
     ImGui::SetItemTooltip("Number of source pixels. Both views use nearest-neighbor magnification.");
     const int panels = frame.panel_count;
     const int panel_width = frame.image.width / panels;
-    const auto region = frame.trace
+    const bool current_trace = trace_matches_selection(state, frame);
+    const auto region = current_trace
         ? studio_pixel_region(frame, frame.trace->x, frame.trace->y, state.pixel_region_size)
         : StudioPixelRegion{};
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -308,6 +319,8 @@ void draw_pixel_inspector(StudioState& state, const RenderFrame& frame) {
                           IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.0f);
             ImGui::EndGroup();
         }
+    } else if (state.inspect_pixel && state.selected_pixel_x >= 0) {
+        ImGui::TextDisabled("Updating pixel...");
     } else {
         ImGui::TextWrapped("%s", state.inspect_pixel
             ? "Click the scene to inspect a pixel."
@@ -362,7 +375,7 @@ void draw_pixel_inspector(StudioState& state, const RenderFrame& frame) {
         disclosure.close_details();
         return;
     }
-    if (!frame.trace) return;
+    if (!current_trace) return;
     const PixelTrace& trace = *frame.trace;
     ImGui::Text("Pixel (%d, %d)", trace.x % panel_width, trace.y);
     for (int panel = 0; panel < panels; ++panel) {
@@ -1169,6 +1182,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     }
     ImGui::SameLine();
     if (ImGui::Checkbox("Compare", &state.compare_modes)) {
+        state.differences = {};
         state.selected_pixel_x = state.selected_pixel_y = -1;
         state.sculpt_stroke.end();
         if (state.compare_modes) {
@@ -1190,9 +1204,38 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         }
     }
     if (state.compare_modes) {
+        const auto previous_left = state.compare_left;
+        const auto previous_right = state.compare_right;
         sampling_combo("Left", state.compare_left);
-        ImGui::SameLine();
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        auto continue_row = [&](float width) {
+            const float remaining = ImGui::GetContentRegionAvail().x -
+                (ImGui::GetItemRectMax().x - ImGui::GetCursorScreenPos().x);
+            if (remaining >= gap + width) ImGui::SameLine();
+        };
+        continue_row(120 + ImGui::CalcTextSize("Right").x + ImGui::GetStyle().ItemInnerSpacing.x);
         sampling_combo("Right", state.compare_right);
+        if (state.compare_left != previous_left || state.compare_right != previous_right)
+            state.differences = {};
+        auto& diff = state.differences;
+        const char* label = diff.index >= 0 && diff.candidates->size() > 1
+            ? "Next difference" : "Find difference";
+        continue_row(ImGui::CalcTextSize(label).x + 2 * ImGui::GetStyle().FramePadding.x);
+        if (ImGui::Button(label)) request_studio_difference(state);
+        if (diff.is_open()) {
+            constexpr const char* exit_label = "Exit";
+            continue_row(ImGui::CalcTextSize(exit_label).x + 2 * ImGui::GetStyle().FramePadding.x);
+            if (ImGui::Button(exit_label)) diff.dismiss();
+            ImGui::SetItemTooltip("Exit difference navigation and keep the selected pixel.");
+        }
+        if (diff.pending) {
+            ImGui::TextDisabled("Waiting for comparison...");
+        } else if (diff.index >= 0) {
+            continue_row(ImGui::CalcTextSize("5 / 5").x);
+            ImGui::Text("%d / %d", diff.index + 1, static_cast<int>(diff.candidates->size()));
+        } else if (diff.showing_empty_result) {
+            ImGui::TextWrapped("No noticeable difference in this view");
+        }
         if (state.session.mode() == SessionMode::Simulate ||
             state.demos.active() == DemoPreset::Collision) {
             ImGui::TextDisabled("Playback paused for comparison");
@@ -1260,7 +1303,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         draw->AddText({middle + 8.0f, top_left.y + 8.0f}, IM_COL32(230, 235, 240, 255),
                       input.reference_project?"Current design":sampling_name(frame.panel_sampling[1]));
     }
-    if (state.inspect_pixel && frame.trace) {
+    if (state.inspect_pixel && trace_matches_selection(state, frame)) {
         const auto region = studio_pixel_region(frame, frame.trace->x, frame.trace->y,
                                                   state.pixel_region_size);
         const int panel_width = image_width / frame.panel_count;
@@ -1393,9 +1436,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
                            0, image_height - 1);
         if (flip_image_y) y = image_height - 1 - y;
         if (state.inspect_pixel) {
-            state.selected_pixel_x = x;
-            state.selected_pixel_y = y;
-            state.select_pixel_tab = true;
+            select_studio_pixel(state, x, y);
         } else if (!state.pixel_tab_active) {
             int body = frame.body_index[static_cast<std::size_t>(y) * image_width + x];
             for (const auto& tag : name_tags) {
@@ -1418,8 +1459,10 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) ++x;
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) y += flip_image_y ? 1 : -1;
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) y += flip_image_y ? -1 : 1;
-        state.selected_pixel_x = panel * panel_width + std::clamp(x, 0, panel_width - 1);
-        state.selected_pixel_y = std::clamp(y, 0, image_height - 1);
+        x = panel * panel_width + std::clamp(x, 0, panel_width - 1);
+        y = std::clamp(y, 0, image_height - 1);
+        if (x != state.selected_pixel_x || y != state.selected_pixel_y)
+            select_studio_pixel(state, x, y);
     }
     const auto workflow = studio_workflow(state);
     ImGui::TextColored({0.43f, 0.83f, 0.79f, 1.0f}, "%s", workflow.title.c_str());
@@ -1855,7 +1898,10 @@ StudioRenderInput make_studio_render_input(const StudioState& state) {
         result.config.width = std::max(1, result.config.width / 2);
         result.config.camera.zoom *= 2.0;
     }
-    if (state.inspect_pixel && state.selected_pixel_x >= 0 && state.selected_pixel_y >= 0) {
+    const int panels = state.compare_modes || result.reference_project ? 2 : 1;
+    if (state.inspect_pixel && state.selected_pixel_x >= 0 && state.selected_pixel_y >= 0 &&
+        result.config.width > 0 && state.selected_pixel_x / result.config.width < panels &&
+        state.selected_pixel_y < result.config.height) {
         result.config.trace_x = state.selected_pixel_x;
         result.config.trace_y = state.selected_pixel_y;
     }
