@@ -233,6 +233,7 @@ void update_studio_document(StudioState& state, double elapsed_seconds) {
 
 void shutdown_studio_document(StudioState& state) {
     if (!state.recovery_writer) return;
+    state.session.checkpoint_experiment();
     update_studio_document(state, 0.0);
     try {
         if (state.history.dirty() && !state.recovery_offer && !state.recovery_blocked) checkpoint(state);
@@ -244,12 +245,14 @@ void shutdown_studio_document(StudioState& state) {
 bool restore_studio_draft(StudioState& state) {
     if (!state.recovery_offer || state.session.playing() || state.camera_transition ||
         state.demos.active()==DemoPreset::Collision) return false;
+    try {
     const auto document = state.recovery_offer->document;
-    if (state.source_unavailable) state.history.invalidate_saved();
-    auto project = project_from_document(state.recovery_offer->document);
-    if(state.session.mode()==SessionMode::Simulate)state.session.return_to_design();
-    if (!apply_studio_edit(state, std::move(project), "Restore draft") &&
-        state.history.current_document() != document) return false;
+    SandboxSession candidate(project_from_document(document));
+    auto history=state.history;
+    if(state.source_unavailable)history.invalidate_saved();
+    history.record(candidate.project(),"Restore draft");history.finish();
+    state.session=std::move(candidate);state.history=std::move(history);
+    edited(state);sync_name(state);
     state.checkpoint_document = state.protected_document = document;
     state.recovery_offer.reset();
     state.sculpt_history.clear();
@@ -259,6 +262,7 @@ bool restore_studio_draft(StudioState& state) {
     ++state.scene_generation;
     state.notice = "Draft restored - save to keep these changes";
     return true;
+    }catch(const std::exception& e){state.notice=std::string("Could not restore draft: ")+e.what();return false;}
 }
 
 void discard_studio_draft(StudioState& state) {

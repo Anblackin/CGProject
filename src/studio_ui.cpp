@@ -664,7 +664,7 @@ void draw_sidebar(StudioState& state, float width) {
     ImGui::InputText("##path", state.path.data(), state.path.size());
     if (ImGui::Button("Save", ImVec2((width - 28) * 0.5f, 0))) save_project(state);
     ImGui::SameLine();
-    ImGui::BeginDisabled(!can_edit);
+    ImGui::BeginDisabled(state.session.playing() || state.demos.active()==DemoPreset::Collision);
     if (ImGui::Button("Load", ImVec2(-1, 0))) load_project(state);
     ImGui::EndDisabled();
     ImGui::TextColored(state.history.dirty() ? ImVec4(1.0f, 0.76f, 0.36f, 1.0f) :

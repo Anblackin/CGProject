@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <imgui_internal.h>
 using namespace planet_sandbox;
 int main() {
     StudioState state(make_solar_system_project(),"orbit-tool-test.json");state.selected=3;
@@ -53,6 +54,10 @@ int main() {
     assert(!load_studio_document(state,bad,true));
     assert(project_document(state.session.project_for_save())==original);
     assert(state.session.mode()==SessionMode::Simulate);
+    invalid.experiment->playhead=0;
+    atomic_write_document(bad,project_document(invalid));
+    assert(!load_studio_document(state,bad,true));
+    assert(project_document(state.session.project_for_save())==original);
     std::filesystem::remove(bad);
     initialize_studio_document(state);
     state.session.seek(3);state.pending_delta={.03,0};assert(commit_studio_impulse(state));
@@ -65,6 +70,32 @@ int main() {
         assert(recovered.session.project().experiment->impulses.size()==2);
         assert(std::abs(recovered.session.snapshot().time-3)<1e-12);
         assert(recovered.history.dirty() && save_studio_document(recovered));
+        recovered.session.set_playing(true);recovered.session.advance(.05);
+        shutdown_studio_document(recovered);
+        const auto closing=read_recovery(path);assert(closing);
+        assert(std::abs(project_from_document(closing->document).experiment->playhead-3.05)<1e-10);
+        assert(save_studio_document(recovered));
+    }
+    {
+        RecoveryWriter writer;writer.submit(path,project_document(state.session.project_for_save()),project_document(invalid));writer.flush();
+        StudioState guarded(open_studio_project(path,false),path.string());initialize_studio_document(guarded);
+        const auto original=project_document(guarded.session.project_for_save());
+        const auto saved=guarded.history.saved_document();
+        assert(guarded.recovery_offer);
+        assert(!restore_studio_draft(guarded));
+        assert(project_document(guarded.session.project_for_save())==original);
+        assert(guarded.history.saved_document()==saved && !guarded.history.dirty());
+        writer.clear(path);
+    }
+    {
+        ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1280,800};io.DeltaTime=1.f/60;
+        unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+        const auto input=make_studio_render_input(state);const auto frame=render_studio_frame(state,input);
+        const auto draw=[&]{ImGui::NewFrame();draw_studio(state,1,input,frame,false);ImGui::Render();};
+        draw();draw();io.AddMousePosEvent(175,276);draw();
+        io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();
+        assert(state.pending_load); // paused experiment can open the load/discard prompt
+        ImGui::DestroyContext();
     }
     std::filesystem::remove(path);std::filesystem::remove(dir);
     std::cout<<"Studio orbit gestures and persistence passed\n";

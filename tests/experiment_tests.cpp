@@ -18,6 +18,7 @@ static void replay_and_prediction() {
     s.seek(3);near(s.snapshot().bodies[0].position.y,2);
     assert(s.reference_snapshot());near(s.reference_snapshot()->bodies[0].position.y,0);
     s.seek(.5);near(s.snapshot().bodies[0].velocity.y,0);
+    assert(s.reference_snapshot());near(s.reference_snapshot()->bodies[0].position.x,.5);
     s.seek(1);near(s.snapshot().bodies[0].velocity.y,1);
     s.seek(3);near(s.snapshot().bodies[0].position.y,2);
     s.seek(.5);s.apply_impulse("probe",{0,-1}); // future edit replaced, not applied twice
@@ -65,4 +66,21 @@ static void gravitational_checkpoint_and_collision_identity() {
     assert(sim.snapshot().bodies[0].id=="b" && clone->snapshot().bodies[0].id=="b");
     auto merged=clone->clone();merged->apply_impulse("b",{.01,0});
 }
-int main(){replay_and_prediction();invalid_operations_are_atomic();gravitational_checkpoint_and_collision_identity();std::cout<<"Experiment replay and prediction passed\n";}
+static void simultaneous_collision_reloads_keep_the_target_identity() {
+    Project p;p.bodies={{"a","A",.001,.1,{-.3,0},{1,0}},{"b","B",.001,.1,{0,0},{0,0}},{"c","C",.001,.1,{.3,0},{-1,0}}};
+    SandboxSession s(p);s.begin_simulation();s.set_playing(false);
+    for(const auto& id:{"a","b","c"})s.apply_impulse(id,{0,.01});
+    s.seek(.2);assert(s.snapshot().bodies.size()==1);
+    const auto winner=s.snapshot().bodies.front().id;s.apply_impulse(winner,{.01,0});
+    std::ostringstream document;write_project(document,s.project_for_save());
+    for(int i=0;i<40;++i) {
+        std::istringstream input(document.str());SandboxSession loaded(read_project(input));
+        assert(loaded.snapshot().bodies.size()==1 && loaded.snapshot().bodies.front().id==winner);
+        near(loaded.snapshot().bodies.front().velocity.x,s.snapshot().bodies.front().velocity.x);
+    }
+}
+int main(int argc,char**){
+    if(argc>1) {simultaneous_collision_reloads_keep_the_target_identity();return 0;}
+    replay_and_prediction();invalid_operations_are_atomic();gravitational_checkpoint_and_collision_identity();
+    simultaneous_collision_reloads_keep_the_target_identity();std::cout<<"Experiment replay and prediction passed\n";
+}

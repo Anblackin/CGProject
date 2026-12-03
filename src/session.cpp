@@ -13,7 +13,10 @@ SandboxSession::SandboxSession(Project project) : project_(std::move(project)) {
     simulation_.reset(new Simulation(project_));
     if(project_.experiment) {
         const double time=project_.experiment->playhead;
-        mode_=SessionMode::Simulate;initialize_run();advance_to(time);
+        mode_=SessionMode::Simulate;initialize_run();
+        // Reject impossible future interventions before replacing a live document.
+        advance_to(std::max(time,project_.experiment->impulses.back().time));
+        observed_events_.clear();seek(time);
     }
 }
 
@@ -189,6 +192,7 @@ void SandboxSession::seek(double simulated_time) {
             simulation_=found->simulation->clone();
             reference_simulation_=found->reference?found->reference->clone():nullptr;
             next_impulse_=found->next;
+            if(project_.experiment && next_impulse_==0)reference_simulation_=simulation_->clone();
         }else {
             initialize_run();
         }

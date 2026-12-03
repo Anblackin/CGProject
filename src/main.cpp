@@ -2,6 +2,7 @@
 #include "planet_sandbox/renderer.h"
 #include "planet_sandbox/simulation.h"
 #include "planet_sandbox/solar_system.h"
+#include "planet_sandbox/session.h"
 
 #include <nlohmann/json.hpp>
 
@@ -20,6 +21,7 @@ int main(int argc, char** argv) {
         std::string state_path;
         std::string focus_body;
         double time = 0.0;
+        bool time_given=false;
         int width = 960;
         int height = 720;
         SamplingMode sampling = SamplingMode::Single;
@@ -29,7 +31,7 @@ int main(int argc, char** argv) {
                 std::cout << "Usage: planet_sandbox --output frame.ppm [--config project.json] "
                              "[--body earth|mars|...] [--time T] [--width W] [--height H] "
                              "[--sampling single|ssaa4|msaa4] [--samples 1|4] "
-                             "[--state state.json]\n";
+                             "[--state state.json]\nSaved experiments default to their saved playhead; --time overrides it.\n";
                 return 0;
             }
             if (i + 1 >= argc) throw std::invalid_argument("Missing value for " + option);
@@ -38,7 +40,7 @@ int main(int argc, char** argv) {
             else if (option == "--output") output = value;
             else if (option == "--state") state_path = value;
             else if (option == "--body") focus_body = value;
-            else if (option == "--time") time = std::stod(value);
+            else if (option == "--time") {time = std::stod(value);time_given=true;}
             else if (option == "--width") width = std::stoi(value);
             else if (option == "--height") height = std::stoi(value);
             else if (option == "--samples") {
@@ -60,9 +62,14 @@ int main(int argc, char** argv) {
             if (!input) throw std::runtime_error("Could not open project: " + config);
             project = read_project(input);
         }
-        Simulation simulation(project);
-        simulation.advance_to(time);
-        SceneSnapshot snapshot = simulation.snapshot();
+        SceneSnapshot snapshot;
+        if(project.experiment) {
+            SandboxSession session(project);
+            session.seek(time_given?time:project.experiment->playhead);
+            snapshot=session.snapshot();
+        }else {
+            Simulation simulation(project);simulation.advance_to(time);snapshot=simulation.snapshot();
+        }
         SceneSnapshot render_snapshot = snapshot;
         RenderConfig render_config;
         render_config.width = width;

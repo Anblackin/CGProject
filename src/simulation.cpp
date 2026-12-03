@@ -78,6 +78,7 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
     simulation->extras = impl_.get();
     simulation->G = 1.0;
     simulation->dt = 0.001;
+    simulation->rand_seed=0x504c414eU; // fixed collision-order stream; preserved by checkpoints
     reb_simulation_set_integrator(simulation, "ias15");
     simulation->collision = reb_simulation::REB_COLLISION_LINE;
     simulation->collision_resolve = &Impl::merge_collision;

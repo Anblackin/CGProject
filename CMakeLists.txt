@@ -90,6 +90,9 @@ if(WIN32)
 endif()
 
 enable_testing()
+add_test(NAME planet_experiment_cli_smoke
+    COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:planet_sandbox>
+            -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/experiment_cli_smoke.cmake)
 add_test(NAME planet_runtime_benchmark_smoke
     COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:planet_runtime_benchmark>
             -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_benchmark_smoke.cmake)
