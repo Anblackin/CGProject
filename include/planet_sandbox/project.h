@@ -5,6 +5,7 @@
 #include <ostream>
 #include <string>
 #include <vector>
+#include <optional>
 
 namespace planet_sandbox {
 
@@ -71,11 +72,23 @@ struct BodySpec {
     DesignOverrides design;
 };
 
+struct VelocityImpulse {
+    double time=0;
+    std::string body;
+    Vec2 delta;
+};
+struct ExperimentRun {
+    int version=1;
+    double playhead=0;
+    std::vector<VelocityImpulse> impulses;
+};
+
 struct Project {
     std::vector<BodySpec> bodies;
     double view_extent = 5.0;
     double display_scale = 2.0;
     bool solar_system = false;
+    std::optional<ExperimentRun> experiment;
 };
 
 Project read_project(std::istream& input);

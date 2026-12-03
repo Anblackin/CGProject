@@ -44,9 +44,12 @@ public:
 
     void advance_to(double time);
     SceneSnapshot snapshot() const;
+    std::unique_ptr<Simulation> clone() const;
+    void apply_impulse(const std::string& body, Vec2 delta);
 
 private:
     struct Impl;
+    explicit Simulation(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 

@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cctype>
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -103,6 +104,14 @@ Project read_project(std::istream& input) {
         }
         project.bodies.push_back(std::move(body));
     }
+    if(document.contains("experiment")) {
+        const auto& run=document.at("experiment");ExperimentRun experiment;
+        experiment.version=run.at("version").get<int>();
+        experiment.playhead=run.at("playhead").get<double>();
+        for(const auto& item:run.at("impulses"))
+            experiment.impulses.push_back({item.at("time").get<double>(),item.at("body").get<std::string>(),parse_vec2(item.at("delta"))});
+        project.experiment=std::move(experiment);
+    }
     validate_project(project);
     return project;
 }
@@ -167,6 +176,12 @@ void write_project(std::ostream& output, const Project& project) {
         }
         document["bodies"].push_back(std::move(item));
     }
+    if(project.experiment) {
+        const auto& run=*project.experiment;
+        document["experiment"]={{"version",run.version},{"playhead",run.playhead},{"impulses",nlohmann::json::array()}};
+        for(const auto& impulse:run.impulses)
+            document["experiment"]["impulses"].push_back({{"time",impulse.time},{"body",impulse.body},{"delta",{impulse.delta.x,impulse.delta.y}}});
+    }
     output << document.dump(2) << '\n';
     if (!output) throw std::runtime_error("Could not write project JSON");
 }
@@ -180,6 +195,19 @@ void validate_project(const Project& project) {
         throw std::invalid_argument("View extent and display scale must be positive finite numbers");
     }
     std::set<std::string> ids;
+    if(project.experiment) {
+        const auto& run=*project.experiment;
+        if(run.version!=1||!std::isfinite(run.playhead)||run.playhead<0||run.playhead>100000||run.impulses.empty()||run.impulses.size()>1024)
+            throw std::invalid_argument("Invalid experiment version, playhead or event count");
+        double previous=0;
+        for(const auto& impulse:run.impulses) {
+            if(!std::isfinite(impulse.time)||impulse.time<previous||impulse.time>100000||
+               !std::isfinite(impulse.delta.x)||!std::isfinite(impulse.delta.y)||std::hypot(impulse.delta.x,impulse.delta.y)>10000||
+               std::none_of(project.bodies.begin(),project.bodies.end(),[&](const auto& b){return b.id==impulse.body;}))
+                throw std::invalid_argument("Invalid experiment impulse");
+            previous=impulse.time;
+        }
+    }
     if (project.solar_system && project.bodies.size() != 9) {
         throw std::invalid_argument("Solar system must contain the Sun and eight planets");
     }

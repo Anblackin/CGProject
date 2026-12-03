@@ -13,6 +13,10 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <thread>
 
 namespace planet_sandbox {
 namespace {
@@ -545,7 +549,13 @@ class Rasterizer {
 public:
     Rasterizer(const Project& project, const RenderConfig& config)
         : config_(config), sample_count_(sampling_count(config.sampling)),
-          samples_(static_cast<std::size_t>(config.width) * config.height * sample_count_) {
+          owned_samples_(static_cast<std::size_t>(config.width) * config.height * sample_count_),
+          samples_(owned_samples_), cloud_bases_(owned_cloud_bases_) {
+        tile_x1_=config.width-1;tile_y1_=config.height-1;
+        worker_count_=config.workers==0 ? std::min(8u,std::max(1u,std::thread::hardware_concurrency())) : config.workers;
+        if(config.workers==0 && config.width*config.height<16384)worker_count_=1;
+        deferred_=worker_count_>1;
+        bins_.resize(((config.width+tile_size-1)/tile_size)*((config.height+tile_size-1)/tile_size));
         const double yaw = config.camera.yaw, pitch = config.camera.pitch;
         view_direction_ = {std::sin(yaw) * std::cos(pitch), std::sin(pitch),
                            std::cos(yaw) * std::cos(pitch)};
@@ -574,6 +584,39 @@ public:
             for (int s = 0; s < sample_count_; ++s)
                 initial_samples_.push_back(snapshot_sample(samples_[pixel * sample_count_ + s], s));
         }
+    }
+
+    // Each tile owns disjoint samples. Commands within a tile retain submission
+    // order, including transparent layers; trace storage and counters are local.
+    void execute() {
+        if(!deferred_)return;
+        std::atomic<std::size_t> next{0};
+        std::mutex merge;
+        std::exception_ptr failure;
+        const auto run=[&] {
+            try {
+                Rasterizer worker(*this);
+                for(;;) {
+                    const auto index=next.fetch_add(1);
+                    if(index>=bins_.size())break;
+                    const int columns=(config_.width+tile_size-1)/tile_size;
+                    worker.tile_x0_=int(index%columns)*tile_size;
+                    worker.tile_y0_=int(index/columns)*tile_size;
+                    worker.tile_x1_=std::min(config_.width-1,worker.tile_x0_+tile_size-1);
+                    worker.tile_y1_=std::min(config_.height-1,worker.tile_y0_+tile_size-1);
+                    for(const auto command:bins_[index])commands_[command](worker);
+                }
+                std::lock_guard<std::mutex> lock(merge);
+                shade_evaluations_+=worker.shade_evaluations_;
+                if(!worker.events_.empty())events_=std::move(worker.events_);
+                process_truncated_=process_truncated_||worker.process_truncated_;
+            }catch(...) {std::lock_guard<std::mutex> lock(merge);if(!failure)failure=std::current_exception();}
+        };
+        std::vector<std::thread> threads;
+        try {for(int i=1;i<worker_count_;++i)threads.emplace_back(run);}
+        catch(...) {for(auto& t:threads)t.join();throw;}
+        run();for(auto& t:threads)t.join();
+        if(failure)std::rethrow_exception(failure);
     }
 
     double camera_depth(Vec3 world) const {
@@ -798,6 +841,21 @@ private:
             p[i].u = vertices[i].u;
             p[i].v = vertices[i].v;
         }
+        if(deferred_) {
+            const raster_detail::TriangleCoverage c({{{p[0].x,p[0].y},{p[1].x,p[1].y},{p[2].x,p[2].y}}});
+            if(!c.valid())return;
+            const auto layer=cloud_layer_;
+            enqueue(c.minimum().x,c.minimum().y,c.maximum().x,c.maximum().y,
+                [p,material,body_index,ring,triangle_id,part,layer](Rasterizer& r) {
+                    r.cloud_layer_=layer;r.rasterize_projected(p,material,body_index,ring,triangle_id,part);
+                });
+            return;
+        }
+        rasterize_projected(p,material,body_index,ring,triangle_id,part);
+    }
+
+    void rasterize_projected(const std::array<ScreenVertex,3>& p,const Material& material,
+                            int body_index,bool ring,std::uint64_t triangle_id,int part) {
         const raster_detail::TriangleCoverage coverage({{{p[0].x,p[0].y},
                                                        {p[1].x,p[1].y}, {p[2].x,p[2].y}}});
         if (!coverage.valid()) return;
@@ -809,8 +867,8 @@ private:
         const int max_x = static_cast<int>(std::ceil(std::clamp(right, 0.0, double(config_.width - 1))));
         const int min_y = static_cast<int>(std::floor(std::clamp(top, 0.0, double(config_.height - 1))));
         const int max_y = static_cast<int>(std::ceil(std::clamp(bottom, 0.0, double(config_.height - 1))));
-        for (int y = min_y; y <= max_y; ++y) {
-            for (int x = min_x; x <= max_x; ++x) {
+        for (int y = std::max(min_y,tile_y0_); y <= std::min(max_y,tile_y1_); ++y) {
+            for (int x = std::max(min_x,tile_x0_); x <= std::min(max_x,tile_x1_); ++x) {
                 if(config_.sampling==SamplingMode::MSAA4) {
                     rasterize_msaa_pixel(coverage,p,material,body_index,ring,triangle_id,part,x,y,differentials);
                     continue;
@@ -904,6 +962,11 @@ private:
 public:
     void trail(const BodyTrail& trail, Color color, int body_index,
                TraceSurface surface = TraceSurface::Trail) {
+        if(deferred_) {
+            enqueue(0,0,config_.width-1,config_.height-1,
+                [trail,color,body_index,surface](Rasterizer& r){r.trail(trail,color,body_index,surface);});
+            return;
+        }
         for (std::size_t segment = 1; segment < trail.points.size(); ++segment) {
             const double plane = surface == TraceSurface::ReferenceTrail ? -0.07 : -0.05;
             Vec3 world_a{trail.points[segment - 1].x, trail.points[segment - 1].y, plane};
@@ -944,8 +1007,8 @@ public:
             const int max_y = static_cast<int>(std::ceil(std::clamp(std::max(y0, y1) + 1.0,
                                                                      0.0, double(config_.height - 1))));
             const double length_squared = dx * dx + dy * dy;
-            for (int y = min_y; y <= max_y; ++y) {
-                for (int x = min_x; x <= max_x; ++x) {
+            for (int y = std::max(min_y,tile_y0_); y <= std::min(max_y,tile_y1_); ++y) {
+                for (int x = std::max(min_x,tile_x0_); x <= std::min(max_x,tile_x1_); ++x) {
                     const std::size_t pixel = static_cast<std::size_t>(y) * config_.width + x;
                     TraceEvent* event = nullptr;
                     for (int s = 0; s < sample_count_; ++s) {
@@ -1001,6 +1064,12 @@ public:
             y0 = int(std::clamp(std::floor(projected.y - size), 0.0, double(y1)));
             y1 = int(std::clamp(std::ceil(projected.y + size), 0.0, double(y1)));
         }
+        if(deferred_) {
+            enqueue(x0,y0,x1,y1,[m,body_index](Rasterizer& r){r.atmosphere(m,body_index);});
+            return;
+        }
+        x0=std::max(x0,tile_x0_);x1=std::min(x1,tile_x1_);
+        y0=std::max(y0,tile_y0_);y1=std::min(y1,tile_y1_);
         const Vec3 offset = camera_position_ - m.center;
         const double c = dot(offset, offset) - outer * outer;
         const Color daylight = m.kind == BodyKind::Mars ? Color{.40, .19, .07} :
@@ -1134,6 +1203,21 @@ public:
     }
 
 private:
+    Rasterizer(Rasterizer& r) : config_(r.config_),sample_count_(r.sample_count_),
+        samples_(r.samples_),cloud_bases_(r.cloud_bases_),view_direction_(r.view_direction_),
+        right_(r.right_),up_(r.up_),camera_position_(r.camera_position_),distance_(r.distance_),image_scale_(r.image_scale_) {}
+
+    void enqueue(double x0,double y0,double x1,double y1,std::function<void(Rasterizer&)> command) {
+        if(x1<0||y1<0||x0>=config_.width||y0>=config_.height)return;
+        const int a=int(std::clamp(std::floor(x0),0.0,double(config_.width-1)))/tile_size;
+        const int b=int(std::clamp(std::floor(x1),0.0,double(config_.width-1)))/tile_size;
+        const int c=int(std::clamp(std::floor(y0),0.0,double(config_.height-1)))/tile_size;
+        const int d=int(std::clamp(std::floor(y1),0.0,double(config_.height-1)))/tile_size;
+        const auto id=commands_.size();commands_.push_back(std::move(command));
+        const int columns=(config_.width+tile_size-1)/tile_size;
+        for(int y=c;y<=d;++y)for(int x=a;x<=b;++x)bins_[y*columns+x].push_back(id);
+    }
+
     void blend_cloud(std::size_t index, Sample& sample, Color color, double alpha) {
         CloudBase& base = cloud_bases_[index];
         if (base.layer != cloud_layer_) {
@@ -1145,8 +1229,15 @@ private:
 
     const RenderConfig& config_;
     int sample_count_;
-    std::vector<Sample> samples_;
-    std::vector<CloudBase> cloud_bases_;
+    std::vector<Sample> owned_samples_;
+    std::vector<CloudBase> owned_cloud_bases_;
+    std::vector<Sample>& samples_;
+    std::vector<CloudBase>& cloud_bases_;
+    static constexpr int tile_size=32;
+    int tile_x0_=0,tile_y0_=0,tile_x1_=0,tile_y1_=0,worker_count_=1;
+    bool deferred_=false;
+    std::vector<std::function<void(Rasterizer&)>> commands_;
+    std::vector<std::vector<std::size_t>> bins_;
     std::uint32_t cloud_layer_ = 0;
     std::uint64_t shade_evaluations_ = 0;
     std::uint64_t next_triangle_id_ = 0;
@@ -1295,6 +1386,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
     const auto start = std::chrono::steady_clock::now();
     validate_project(project);
     if (config.width <= 0 || config.height <= 0 || config.width > 8192 || config.height > 8192 ||
+        config.workers<0 || config.workers>32 ||
         !std::isfinite(config.camera.yaw) || !std::isfinite(config.camera.pitch) ||
         !std::isfinite(config.camera.zoom) || config.camera.zoom <= 0.0 ||
         !std::isfinite(config.camera.target.x) || !std::isfinite(config.camera.target.y) ||
@@ -1310,7 +1402,23 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         !std::isfinite(project.view_extent * config.camera.zoom * 1.35 / half_fov_tangent)) {
         throw std::invalid_argument("Render size or camera distance is too large");
     }
-    Rasterizer rasterizer(project, config);
+    RenderConfig effective=config;
+    if(config.workers==0) {
+        const double distance=project.view_extent*1.35/half_fov_tangent*config.camera.zoom;
+        double largest=0;
+        const Vec3 view{std::sin(config.camera.yaw)*std::cos(config.camera.pitch),std::sin(config.camera.pitch),
+                         std::cos(config.camera.yaw)*std::cos(config.camera.pitch)};
+        for(const auto& body:snapshot.bodies) {
+            const auto spec=std::find_if(project.bodies.begin(),project.bodies.end(),[&](const auto& b){return b.id==body.id;});
+            if(spec==project.bodies.end())continue;
+            const double radius=project.display_scale*(project.solar_system?spec->display_radius:body.radius);
+            const double depth=distance-dot(Vec3{body.position.x-config.camera.target.x,body.position.y-config.camera.target.y,0},view);
+            if(depth+radius<near_plane)continue;
+            largest=std::max(largest,config.height*radius/(2*half_fov_tangent*std::max(near_plane,depth-radius)));
+        }
+        if(largest<18)effective.workers=1; // tiny overview discs are geometry-bound
+    }
+    Rasterizer rasterizer(project, effective);
     const auto sun = std::find_if(snapshot.bodies.begin(), snapshot.bodies.end(),
                                   [](const BodyState& b) { return b.id == "sun"; });
     const auto configure = [&](Material& m, const BodyState& body, double scale_factor, bool detail) {
@@ -1451,6 +1559,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         configure(material, *atmosphere.body, atmosphere.scale_factor, false);
         rasterizer.atmosphere(material, atmosphere.index);
     }
+    rasterizer.execute();
     RenderFrame frame = rasterizer.resolve();
     frame.render_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - start).count();

@@ -2,8 +2,14 @@
 #include "planet_sandbox/solar_system.h"
 
 extern "C" {
+#ifdef _MSC_VER
+#define restrict __restrict
+#else
 #define restrict __restrict__
+#endif
 #include <rebound.h>
+#include <binarydata.h>
+#include <simulation.h>
 #undef restrict
 }
 
@@ -44,7 +50,7 @@ struct Simulation::Impl {
         const auto outcome = reb_collision_resolve_merge(simulation, collision);
         if (second_wins) {
             const auto found = std::find(self->identity_names.begin(), self->identity_names.end(), survivor);
-            if (found != self->identity_names.end()) simulation->particles[first].name = found->c_str();
+            if (found != self->identity_names.end()) reb_particle_set_name(&simulation->particles[first],found->c_str());
         }
         return outcome;
     }
@@ -86,8 +92,8 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
         particle.m = body.mass;
         particle.r = body.radius;
         const std::size_t index = static_cast<std::size_t>(&body - project.bodies.data());
-        particle.name = impl_->identity_names[index].c_str();
         reb_simulation_add(simulation, particle);
+        reb_particle_set_name(&simulation->particles[simulation->N-1],impl_->identity_names[index].c_str());
     }
     bool merged = true;
     while (merged) {
@@ -116,12 +122,50 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
 }
 
 Simulation::~Simulation() = default;
+Simulation::Simulation(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+std::unique_ptr<Simulation> Simulation::clone() const {
+    auto copy=std::make_unique<Impl>();
+    copy->simulation=reb_simulation_create();
+    if(!copy->simulation)throw std::runtime_error("Could not copy simulation checkpoint");
+    REB_BINARYDATA_ERROR_CODE warnings=REB_BINARYDATA_WARNING_NONE;
+    reb_simulation_copy_with_messages(copy->simulation,impl_->simulation,&warnings);
+    // Callback pointers are intentionally rebound below. Every other warning
+    // represents an incomplete checkpoint and must not be silently accepted.
+    if((int(warnings)&~int(REB_BINARYDATA_WARNING_POINTERS))!=0)
+        throw std::runtime_error("REBOUND could not copy a complete checkpoint");
+    copy->events=impl_->events;copy->trails=impl_->trails;copy->identity_names=impl_->identity_names;
+    copy->simulation->extras=copy.get();
+    copy->simulation->collision_resolve=&Impl::merge_collision;
+    return std::unique_ptr<Simulation>(new Simulation(std::move(copy)));
+}
+
+void Simulation::apply_impulse(const std::string& body,Vec2 delta) {
+    if(!std::isfinite(delta.x)||!std::isfinite(delta.y)||std::hypot(delta.x,delta.y)>10000)
+        throw std::invalid_argument("Velocity change must be finite and at most 10000 simulation units");
+    auto* sim=impl_->simulation;
+    for(std::size_t i=0;i<sim->N;++i) {
+        auto& particle=sim->particles[i];
+        if(particle.name && body==particle.name) {
+            particle.vx+=delta.x;particle.vy+=delta.y;
+            reb_simulation_set_integrator(sim,"ias15");
+            sim->dt=.001;
+            return;
+        }
+    }
+    throw std::invalid_argument("Selected body is no longer active");
+}
 
 void Simulation::advance_to(double time) {
     if (!std::isfinite(time) || time < impl_->simulation->t || time > 100000.0) {
         throw std::invalid_argument("Target time must be finite, nonnegative, and not earlier than current time");
     }
     if (time == impl_->simulation->t) return;
+    if(impl_->simulation->N==1) {
+        auto& b=impl_->simulation->particles[0];const double dt=time-impl_->simulation->t;
+        b.x+=b.vx*dt;b.y+=b.vy*dt;b.z+=b.vz*dt;impl_->simulation->t=time;
+        impl_->record_positions();return;
+    }
     const double start = impl_->simulation->t;
     const int samples = std::clamp(static_cast<int>(std::ceil(std::min(time - start, 256.0) / 0.025)), 1, 256);
     for (int i = 1; i <= samples; ++i) {

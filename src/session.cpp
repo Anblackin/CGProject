@@ -11,6 +11,10 @@ namespace planet_sandbox {
 SandboxSession::SandboxSession(Project project) : project_(std::move(project)) {
     validate_project(project_);
     simulation_.reset(new Simulation(project_));
+    if(project_.experiment) {
+        const double time=project_.experiment->playhead;
+        mode_=SessionMode::Simulate;initialize_run();advance_to(time);
+    }
 }
 
 std::optional<SceneSnapshot> SandboxSession::reference_snapshot() const {
@@ -31,9 +35,15 @@ void SandboxSession::record_events() {
 void SandboxSession::replace_project(Project project) {
     if (mode_ != SessionMode::Design) throw std::logic_error("Return to Design before editing");
     validate_project(project);
+    if(project.experiment) {
+        const auto revision=project_revision_;
+        SandboxSession candidate(std::move(project));
+        *this=std::move(candidate);project_revision_=revision+1;return;
+    }
     auto next = std::make_unique<Simulation>(project);
     project_ = std::move(project);
     simulation_ = std::move(next);
+    checkpoints_.clear();next_impulse_=0;pending_time_=0;
     ++project_revision_;
 }
 
@@ -101,16 +111,16 @@ void SandboxSession::reset_body_design(BodyKind kind) {
 }
 
 void SandboxSession::begin_simulation() {
-    simulation_ = std::make_unique<Simulation>(project_);
-    reference_simulation_ = project_.solar_system
-        ? std::make_unique<Simulation>(make_solar_system_project()) : nullptr;
-    observed_events_.clear();
-    record_events();
+    pending_time_=0;
+    initialize_run();advance_to(0);
     mode_ = SessionMode::Simulate;
     playing_ = true;
 }
 
 void SandboxSession::return_to_design() {
+    pending_time_=0;
+    if(project_.experiment){project_.experiment.reset();++project_revision_;}
+    checkpoints_.clear();next_impulse_=0;
     simulation_ = std::make_unique<Simulation>(project_);
     reference_simulation_.reset();
     observed_events_.clear();
@@ -119,11 +129,8 @@ void SandboxSession::return_to_design() {
 }
 
 void SandboxSession::reset_simulation() {
-    simulation_ = std::make_unique<Simulation>(project_);
-    reference_simulation_ = mode_ == SessionMode::Simulate && project_.solar_system
-        ? std::make_unique<Simulation>(make_solar_system_project()) : nullptr;
-    observed_events_.clear();
-    record_events();
+    pending_time_=0;
+    initialize_run();advance_to(0);checkpoint_experiment();
     playing_ = false;
 }
 
@@ -132,6 +139,8 @@ void SandboxSession::set_playing(bool playing) {
         throw std::logic_error("Start simulation before playing");
     }
     playing_ = playing;
+    if(!playing)pending_time_=0;
+    if(!playing)checkpoint_experiment();
 }
 
 void SandboxSession::set_speed(double speed) {
@@ -146,10 +155,13 @@ void SandboxSession::advance(double real_seconds) {
         throw std::invalid_argument("Elapsed time must be nonnegative and finite");
     }
     if (!playing_) return;
-    const double time = simulation_->snapshot().time + std::min(real_seconds, 0.1) * speed_;
-    simulation_->advance_to(time);
-    if (reference_simulation_) reference_simulation_->advance_to(time);
-    record_events();
+    const double now=simulation_->snapshot().time;
+    pending_time_=std::min(100000.0-now,pending_time_+std::min(real_seconds,100000.0)*speed_);
+    const double increment=std::min(pending_time_,std::max(.25,.1*speed_));
+    const double time=now+increment;
+    advance_to(time);
+    pending_time_=std::max(0.0,pending_time_-increment);
+    if(time>=100000.0)playing_=false;
 }
 
 void SandboxSession::step(double simulated_seconds) {
@@ -157,10 +169,9 @@ void SandboxSession::step(double simulated_seconds) {
     if (!std::isfinite(simulated_seconds) || simulated_seconds <= 0.0) {
         throw std::invalid_argument("Step must be positive and finite");
     }
+    pending_time_=0;
     const double time = simulation_->snapshot().time + simulated_seconds;
-    simulation_->advance_to(time);
-    if (reference_simulation_) reference_simulation_->advance_to(time);
-    record_events();
+    advance_to(time);checkpoint_experiment();
 }
 
 void SandboxSession::seek(double simulated_time) {
@@ -169,15 +180,102 @@ void SandboxSession::seek(double simulated_time) {
         throw std::invalid_argument("Seek time must be finite and between 0 and 100000");
     }
     playing_ = false;
+    pending_time_=0;
     if (simulated_time < simulation_->snapshot().time) {
-        simulation_ = std::make_unique<Simulation>(project_);
-        if (reference_simulation_) {
-            reference_simulation_ = std::make_unique<Simulation>(make_solar_system_project());
+        auto found=checkpoints_.end();
+        for(auto it=checkpoints_.begin();it!=checkpoints_.end();++it)
+            if(it->time<=simulated_time && (found==checkpoints_.end()||it->time>=found->time))found=it;
+        if(found!=checkpoints_.end()) {
+            simulation_=found->simulation->clone();
+            reference_simulation_=found->reference?found->reference->clone():nullptr;
+            next_impulse_=found->next;
+        }else {
+            initialize_run();
         }
     }
-    simulation_->advance_to(simulated_time);
-    if (reference_simulation_) reference_simulation_->advance_to(simulated_time);
+    advance_to(simulated_time);checkpoint_experiment();
+}
+
+void SandboxSession::initialize_run() {
+    simulation_=std::make_unique<Simulation>(project_);
+    reference_simulation_=project_.experiment?std::make_unique<Simulation>(project_):
+        project_.solar_system?std::make_unique<Simulation>(make_solar_system_project()):nullptr;
+    next_impulse_=0;checkpoints_.clear();observed_events_.clear();
+    store_checkpoint();record_events();
+}
+
+void SandboxSession::store_checkpoint() {
+    checkpoints_.push_back({simulation_->snapshot().time,next_impulse_,simulation_->clone(),
+                            reference_simulation_?reference_simulation_->clone():nullptr});
+    if(checkpoints_.size()>24)checkpoints_.erase(checkpoints_.begin()+1); // retain initial state
+}
+
+void SandboxSession::advance_to(double time) {
+    if(project_.experiment) {
+        const auto& events=project_.experiment->impulses;
+        while(next_impulse_<events.size() && events[next_impulse_].time<=time) {
+            const auto& event=events[next_impulse_];
+            simulation_->advance_to(event.time);
+            if(next_impulse_==0)reference_simulation_=simulation_->clone();
+            else if(reference_simulation_)reference_simulation_->advance_to(event.time);
+            simulation_->apply_impulse(event.body,event.delta);++next_impulse_;
+            store_checkpoint();
+        }
+    }
+    simulation_->advance_to(time);
+    if(reference_simulation_)reference_simulation_->advance_to(time);
+    if(checkpoints_.empty()||time>=checkpoints_.back().time+5)store_checkpoint();
     record_events();
+}
+
+void SandboxSession::apply_impulse(const std::string& body,Vec2 delta) {
+    if(mode_!=SessionMode::Simulate||playing_)throw std::logic_error("Pause simulation before changing velocity");
+    if(delta.x==0 && delta.y==0)return;
+    auto next=simulation_->clone();next->apply_impulse(body,delta); // validate before modifying branch
+    const double time=simulation_->snapshot().time;
+    auto run=project_.experiment.value_or(ExperimentRun{});
+    run.impulses.resize(next_impulse_);
+    if(run.impulses.size()>=1024)throw std::invalid_argument("Experiment is full (1024 interventions)");
+    run.impulses.push_back({time,body,delta});run.playhead=time;
+    if(next_impulse_==0)reference_simulation_=simulation_->clone();
+    simulation_=std::move(next);project_.experiment=std::move(run);++next_impulse_;++project_revision_;
+    pending_time_=0;
+    checkpoints_.erase(std::remove_if(checkpoints_.begin(),checkpoints_.end(),[&](const auto& c){return c.time>=time;}),checkpoints_.end());
+    observed_events_.clear();record_events();store_checkpoint();
+}
+
+OrbitPrediction SandboxSession::predict(double duration,int samples,std::optional<VelocityImpulse> pending) const {
+    auto input=prediction_input(pending);
+    return predict_orbit(*input.simulation,duration,samples,input.future);
+}
+
+OrbitPredictionInput SandboxSession::prediction_input(std::optional<VelocityImpulse> pending) const {
+    if(mode_!=SessionMode::Simulate)throw std::logic_error("Start simulation before predicting");
+    auto copy=simulation_->clone();std::vector<VelocityImpulse> future;
+    if(pending)copy->apply_impulse(pending->body,pending->delta);
+    else if(project_.experiment)future.assign(project_.experiment->impulses.begin()+next_impulse_,project_.experiment->impulses.end());
+    return {std::move(copy),std::move(future)};
+}
+
+bool SandboxSession::undo_impulse() {
+    if(mode_!=SessionMode::Simulate||playing_||!project_.experiment)return false;
+    const double time=simulation_->snapshot().time;
+    project_.experiment->impulses.pop_back();
+    if(project_.experiment->impulses.empty())project_.experiment.reset();
+    initialize_run();advance_to(time);checkpoint_experiment();++project_revision_;
+    return true;
+}
+
+Project SandboxSession::project_for_save() const {
+    auto result=project_;
+    if(result.experiment)result.experiment->playhead=simulation_->snapshot().time;
+    return result;
+}
+
+void SandboxSession::checkpoint_experiment() {
+    if(project_.experiment && project_.experiment->playhead!=simulation_->snapshot().time) {
+        project_.experiment->playhead=simulation_->snapshot().time;++project_revision_;
+    }
 }
 
 } // namespace planet_sandbox
