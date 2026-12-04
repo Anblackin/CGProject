@@ -5,6 +5,7 @@
 #endif
 #include "planet_sandbox/solar_system.h"
 #include <imgui_internal.h>
+#include "studio_test_ui.h"
 
 #include <algorithm>
 #include <cassert>
@@ -221,6 +222,7 @@ struct StudioUiTest {
         io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
         state.render.width = 128;
         state.render.height = 96;
+        state.show_featured=false;
         activate_studio_preset(state, DemoPreset::EarthTerrain);
         draw(); draw();
     }
@@ -251,6 +253,23 @@ struct StudioUiTest {
         io.AddMouseButtonEvent(0, true); draw();
         io.AddMouseButtonEvent(0, false); draw();
     }
+    ImRect item_rect(const char* window, const char* label) {
+        auto* target=studio_test_window(window);assert(target);
+        return studio_test_item_rect([&]{draw();},target,target->GetID(label));
+    }
+    void click_item(const char* window, const char* label, float fraction=.5f) {
+        const auto rect=item_rect(window,label);
+        click(rect.Min.x+rect.GetWidth()*fraction,rect.GetCenter().y);
+    }
+    ImRect canvas() { return item_rect("##scene_","##scene-interaction"); }
+    void click_surface() { const auto r=canvas();click(r.GetCenter().x,r.GetCenter().y); }
+    ImRect relief_rect() {
+        auto* window=inspector();
+        const auto* tabs=GImGui->TabBars.GetByKey(window->GetID("##inspector-tabs"));assert(tabs);
+        const auto id=ImHashStr("##value",0,ImHashStr("Relative terrain relief",0,tabs->Tabs[0].ID));
+        return studio_test_item_rect([&]{draw();},window,id);
+    }
+    void set_relief(float fraction) {const auto r=relief_rect();click(r.Min.x+r.GetWidth()*fraction,r.GetCenter().y);}
     ImGuiWindow* inspector() const {
         for (ImGuiWindow* window : GImGui->Windows) {
             if (std::strstr(window->Name, "/##inspector_")) return window;
@@ -422,11 +441,9 @@ static void test_reselecting_closeup_keeps_pixel_analysis() {
 
         // Click the actual Earth row, not just the selection function. Assert
         // its navigation ID too, so a miss cannot silently pass as a no-op.
-        ui.click(40, 121);
-        ImGuiWindow* sidebar = nullptr;
-        for (ImGuiWindow* window : GImGui->Windows)
-            if (std::strstr(window->Name, "/##sidebar_")) sidebar = window;
-        assert(sidebar && GImGui->NavId == sidebar->GetID("Earth##earth"));
+        ui.click_item("##objects_","Earth###Earth##earth");
+        auto* objects=studio_test_window("##objects_");
+        assert(objects && GImGui->NavId == objects->GetID("Earth###Earth##earth"));
         ui.draw();
         assert(!state.camera_transition && state.design_view && state.selected == 3);
         assert(state.demos.active() == (preset ? DemoPreset::EarthTerrain : DemoPreset::None));
@@ -460,11 +477,11 @@ static void test_orbit_tab_does_not_paint_the_closeup() {
     StudioUiTest ui;
     ui.click_tab(1);
     const auto before = ui.project_text();
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() == before);
     assert(studio_workflow(ui.state).hint.find("initial") != std::string::npos);
     ui.click_tab(0);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() != before);
 }
 
@@ -516,20 +533,14 @@ static void test_replay_pause_and_reset_buttons_use_the_replay_clock() {
     assert(replay_studio_collision(ui.state,event));
     while(ui.state.camera_transition) ui.draw();
     ui.draw();
-    const float padding=ImGui::GetStyle().FramePadding.x*2;
-    const float spacing=ImGui::GetStyle().ItemSpacing.x;
-    const float play_x=210+ImGui::CalcTextSize("Design").x+padding+spacing;
-    const float y=ImGui::GetStyle().WindowPadding.y+ImGui::GetFrameHeight()/2;
-    ui.click(play_x+12,y);
+    ui.click_item("##transport_","Pause");
     assert(ui.state.collision_replay && !ui.state.collision_replay->playing);
     const double paused=ui.state.session.snapshot().time;
     ui.draw();ui.draw();
     assert(ui.state.session.snapshot().time==paused);
-    ui.click(play_x+12,y);
+    ui.click_item("##transport_","Play");
     assert(ui.state.collision_replay->playing && ui.state.session.speed()==5);
-    const float reset_x=play_x+ImGui::CalcTextSize("Pause").x+padding+spacing+
-        ImGui::CalcTextSize("Step").x+padding+spacing;
-    ui.click(reset_x+12,y);
+    ui.click_item("##transport_","Reset");
     assert(!ui.state.collision_replay && !ui.state.session.playing());
     assert(ui.state.session.snapshot().time==0 && ui.state.session.speed()==5);
 }
@@ -588,17 +599,17 @@ static void test_stale_async_view_blocks_sculpt_and_pixel_selection() {
     } while (!studio_frame_can_interact(state));
     ui.hold_frame = true; // Keep displaying the last completed image during a slow render.
     const auto unsculpted = ui.project_text();
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() != unsculpted);
     assert(studio_frame_can_interact(state)); // Sculpt revisions keep the displayed UVs usable.
     const auto original = ui.project_text();
     state.render.camera.yaw += 0.4;
     assert(!studio_frame_can_interact(state));
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() == original);
     state.inspect_pixel = true;
     state.selected_pixel_x = state.selected_pixel_y = -1;
-    ui.click(600, 347);
+    ui.click_surface();
     assert(state.selected_pixel_x == -1 && state.selected_pixel_y == -1);
 }
 
@@ -627,7 +638,7 @@ static void test_loading_same_catalog_rejects_old_async_view() {
     const auto name = path.string();
     assert(name.size() < state.path.size());
     std::strcpy(state.path.data(), name.c_str());
-    ui.click(180, 277); // Load the same catalog and camera while the old image is held.
+    ui.click_item("##sidebar_","Load"); // Load while the old image is held.
     std::filesystem::remove(path);
     assert(state.notice == "Loaded");
     assert(!studio_frame_can_interact(state));
@@ -640,7 +651,7 @@ static void test_pixel_tab_never_sculpts() {
     assert(!state.inspect_pixel && !state.compare_modes && !state.pixel_tab_active);
     ui.click_tab(2);
     assert(state.pixel_tab_active && state.inspect_pixel && !state.compare_modes);
-    ui.click(600, 347); // Earth surface in the single view.
+    ui.click_surface(); // Earth surface in the single view.
     assert(state.frame_cache.frame->trace);
     assert(state.selected_pixel_x >= 0 && state.selected_pixel_y >= 0);
     assert(ui.project_text() == original);
@@ -652,29 +663,29 @@ static void test_pixel_tab_never_sculpts() {
     io.AddMouseButtonEvent(0, false); ui.draw();
     assert(ui.project_text() == original);
 
-    ui.click(540, 44); // Explicitly disable Inspect while Pixel remains visible.
+    ui.click_item("##scene_","Inspect"); // Disable Inspect while Pixel remains visible.
     assert(!state.inspect_pixel && state.pixel_tab_active);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(!state.inspect_pixel && !state.frame_cache.frame->trace);
     assert(ui.project_text() == original);
 
     state.compare_modes = state.inspect_pixel = true;
     ui.draw();
-    ui.click(290, 44); // Reset view must keep its existing mode-reset behavior.
+    ui.click_item("##scene_","Reset view"); // Keep the existing mode-reset behavior.
     while (state.camera_transition) ui.draw();
     ui.draw();
     assert(!state.compare_modes && !state.inspect_pixel && state.pixel_tab_active);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() == original);
     assert(!state.frame_cache.frame->trace);
 
     ui.click_tab(0);
     assert(!state.pixel_tab_active && !state.inspect_pixel);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(ui.project_text() != original); // Normal Design sculpting still works.
     const auto sculpted = ui.project_text();
     ui.click_tab(2);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(state.inspect_pixel && state.frame_cache.frame->trace);
     assert(ui.project_text() == sculpted);
 }
@@ -682,13 +693,14 @@ static void test_pixel_tab_never_sculpts() {
 static void test_design_slider_and_reset_keep_valid_body_identity() {
     StudioUiTest ui;
     auto& state = ui.state;
-    ui.click(600, 347); // Give Reset a sculpt stroke and undo history to clear.
+    ui.click_surface(); // Give Reset a sculpt stroke and undo history to clear.
     assert(!state.session.project().bodies[3].design.sculpt_visible.empty());
-    ui.click(1200, 176); // Relative terrain relief slider in the Design tab.
+    ui.set_relief(.85f);
     assert(state.session.project().bodies[3].design.relief > 1.0);
-    const auto* inspector = ui.inspector();
-    ui.click(inspector->WorkRect.Min.x + 50,
-             inspector->DC.CursorMaxPos.y - ImGui::GetFrameHeight() / 2);
+    auto* inspector = ui.inspector();
+    const auto* tabs=GImGui->TabBars.GetByKey(inspector->GetID("##inspector-tabs"));
+    const auto reset=studio_test_item_rect([&]{ui.draw();},inspector,ImHashStr("Reset this body",0,tabs->Tabs[0].ID));
+    ui.click(reset.GetCenter().x,reset.GetCenter().y);
     const auto& design = state.session.project().bodies[3].design;
     assert(design.relief == baseline_design(BodyKind::Earth).relief);
     assert(design.sculpt_visible.empty());
@@ -701,10 +713,11 @@ static void test_parameter_drag_is_one_undo_step_and_redo_restores_it() {
     StudioUiTest ui;
     auto& state = ui.state;
     auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(1060, 176); ui.draw();
+    const auto slider=ui.relief_rect();const float y=slider.GetCenter().y;
+    io.AddMousePosEvent(slider.Min.x+slider.GetWidth()*.3f, y); ui.draw();
     io.AddMouseButtonEvent(0, true); ui.draw();
-    io.AddMousePosEvent(1120, 176); ui.draw();
-    io.AddMousePosEvent(1200, 176); ui.draw();
+    io.AddMousePosEvent(slider.Min.x+slider.GetWidth()*.5f, y); ui.draw();
+    io.AddMousePosEvent(slider.Min.x+slider.GetWidth()*.85f, y); ui.draw();
     io.AddMouseButtonEvent(0, false); ui.draw();
     const auto relief = state.session.project().bodies[3].design.relief;
     assert(relief > 1.0 && state.history.dirty());
@@ -713,14 +726,14 @@ static void test_parameter_drag_is_one_undo_step_and_redo_restores_it() {
     assert(state.session.project().bodies[3].design.relief == 1.0 && !state.history.dirty());
     assert(redo_studio_edit(state));
     assert(state.session.project().bodies[3].design.relief == relief);
-    ui.click(600, 347);
+    ui.click_surface();
     assert(!state.session.project().bodies[3].design.sculpt_visible.empty());
     assert(undo_studio_edit(state));
     assert(state.session.project().bodies[3].design.sculpt_visible.empty());
     assert(state.session.project().bodies[3].design.relief == relief);
-    io.AddMousePosEvent(1200, 176); ui.draw();
+    io.AddMousePosEvent(slider.Min.x+slider.GetWidth()*.85f, y); ui.draw();
     io.AddMouseButtonEvent(0, true); ui.draw();
-    io.AddMousePosEvent(1150, 176); ui.draw();
+    io.AddMousePosEvent(slider.Min.x+slider.GetWidth()*.65f, y); ui.draw();
     io.AddMouseButtonEvent(0, false); ui.draw();
     assert(!state.history.can_redo());
 }
@@ -729,7 +742,7 @@ static void test_history_shortcuts_respect_text_input() {
     StudioUiTest ui;
     auto& state = ui.state;
     auto& io = ImGui::GetIO();
-    ui.click(1200, 176);
+    ui.set_relief(.85f);
     const auto relief = state.session.project().bodies[3].design.relief;
     assert(relief > 1.0 && state.history.can_undo());
     const auto shortcut = [&](ImGuiKey key, bool shift = false) {
@@ -744,7 +757,7 @@ static void test_history_shortcuts_respect_text_input() {
     assert(state.session.project().bodies[3].design.relief == 1.0);
     shortcut(ImGuiKey_Z, true);
     assert(state.session.project().bodies[3].design.relief == relief);
-    ui.click(70, 253);
+    ui.click_item("##sidebar_","##body-search");
     ui.draw();
     assert(io.WantTextInput);
     shortcut(ImGuiKey_Z);
@@ -789,7 +802,10 @@ static void test_pixel_keyboard_then_mouse_details() {
         io.AddMouseButtonEvent(0, false); draw();
     };
     draw(); draw();
-    click(426, 347);
+    const auto canvas=studio_test_item_rect([&]{draw();},studio_test_window("##scene_"),studio_test_window("##scene_")->GetID("##scene-interaction"));
+    const float canvas_x=canvas.Min.x+canvas.GetWidth()*.4f;
+    const float canvas_y=canvas.GetCenter().y;
+    click(canvas_x,canvas_y);
     const int x = state.selected_pixel_x, y = state.selected_pixel_y;
     io.AddKeyEvent(ImGuiKey_RightArrow, true); draw();
     io.AddKeyEvent(ImGuiKey_RightArrow, false); draw();
@@ -881,7 +897,7 @@ static void test_pixel_keyboard_then_mouse_details() {
     open_both(); // Reopening Details must leave history closed until its click.
 
     open_descendants();
-    click(445, 347); // A different pixel closes both disclosures.
+    click(canvas_x+40,canvas_y); // A different pixel closes both disclosures.
     assert(state.selected_pixel_x != x + 1);
     assert(inspector->StateStorage.GetInt(details, 0) == 0);
     open_both();
@@ -946,14 +962,9 @@ static void test_compare_playback_button_stays_paused() {
             ImGui::Render();
         };
         draw(); draw();
-        const auto& style = ImGui::GetStyle();
-        const float preceding = collision
-            ? ImGui::CalcTextSize("COLLISION DEMO").x + style.ItemSpacing.x +
-                ImGui::CalcTextSize("Exit demo").x + style.FramePadding.x * 2
-            : ImGui::CalcTextSize("Design").x + style.FramePadding.x * 2;
-        const float x = 210 + preceding + style.ItemSpacing.x +
-                        (ImGui::CalcTextSize("Play").x + style.FramePadding.x * 2) / 2;
-        const float y = style.WindowPadding.y + ImGui::GetFrameHeight() / 2;
+        auto* transport=studio_test_window("##transport_");assert(transport);
+        const float x=transport->WorkRect.Min.x+20;
+        const float y=transport->WorkRect.Min.y+ImGui::GetFrameHeight()/2;
         auto click_play = [&] {
             io.AddMousePosEvent(x, y); draw();
             io.AddMouseButtonEvent(0, true); draw();
@@ -1283,13 +1294,9 @@ static void test_overview_controls_and_size_guard_invalidate_old_frames() {
     for(auto* window:GImGui->Windows)
         if(std::strstr(window->Name,"/##scene_")) scene=window;
     assert(scene);
-    const float button_height=ImGui::GetFrameHeight();
-    const float spacing=ImGui::GetStyle().ItemSpacing.x;
-    const float full_width=ImGui::CalcTextSize("Full system").x+2*ImGui::GetStyle().FramePadding.x;
-    const float inner_width=ImGui::CalcTextSize("Inner system").x+2*ImGui::GetStyle().FramePadding.x;
-    const float y=scene->WorkRect.Min.y+2*ImGui::GetFrameHeightWithSpacing()+button_height/2;
-    const float x=scene->WorkRect.Min.x;
-    ui.click(x+full_width+spacing+inner_width/2,y);
+    ui.click_item("##scene_","View");
+    auto* popup=GImGui->OpenPopupStack.back().Window;assert(popup);
+    ImGui::ActivateItemByID(popup->GetID("Inner system"));ui.draw();
     assert(ui.state.overview==StudioOverview::InnerSystem && ui.state.camera_transition);
     while(ui.state.camera_transition) ui.draw();
     assert(ui.state.render.camera.zoom<.3);
@@ -1306,14 +1313,14 @@ static void test_overview_controls_and_size_guard_invalidate_old_frames() {
     assert(!studio_frame_can_interact(ui.state));
     ui.draw();
     assert(make_studio_render_input(ui.state).project.display_scale==8);
-    ui.click(x+full_width+spacing+inner_width+spacing+button_height/2,y);
+    ImGui::ActivateItemByID(popup->GetID("Protect sizes"));ui.draw();
     assert(ui.state.protect_display_sizes);
     assert(make_studio_render_input(ui.state).project.display_scale==1);
-    ui.click(x+full_width/2,y);
+    ImGui::ActivateItemByID(popup->GetID("Full system"));ui.draw();
     assert(ui.state.overview==StudioOverview::FullSystem && ui.state.camera_transition);
     while(ui.state.camera_transition) ui.draw();
     assert(ui.state.render.camera.zoom==.55);
-    assert(ui.text().find("Illustrative sizes")!=std::string::npos);
+    assert(ui.state.protect_display_sizes);
 
     ui.state.session.begin_simulation();
     ui.state.session.set_playing(false);

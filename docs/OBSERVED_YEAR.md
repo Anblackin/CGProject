@@ -4,7 +4,7 @@
 
 ## 使用
 
-在 Design 模式点击 `Run simulation`，选择 `2026 Real Trajectory` 或 `Theoretical Simulation`。进入 Simulation 后，顶部 `Simulation mode` 下拉框也可切换。
+在 Design 模式点击 `Run simulation`，选择 `2026 Real Trajectory` 或 `Theoretical Simulation`。进入 Simulation 后，也可在 `Settings → Simulation mode` 切换。
 
 从理论模式切换到 `2026 Real Trajectory` 时使用标准 Horizons 初始条件及这一年范围，不沿用理论模拟中修改过的质量、位置和速度。已加载或正在编辑的年度项目选择该模式运行时，保留当前质量、位置、速度和外观设计；返回 Design 后再次运行也保留这些修改。它仍是近似数值模拟，界面会标明日期范围与近似性质。`Theoretical Simulation` 使用原教学轨道和 DIY 物理参数。
 

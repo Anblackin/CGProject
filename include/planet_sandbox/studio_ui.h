@@ -8,6 +8,7 @@
 #include "planet_sandbox/project_recovery.h"
 #include "planet_sandbox/experiment_missions.h"
 #include "planet_sandbox/reference_validation.h"
+#include "planet_sandbox/studio_workspace.h"
 
 #include <imgui.h>
 
@@ -148,6 +149,13 @@ struct StudioState {
     std::array<char, 512> path{};
     std::array<char, 96> name{};
     std::string notice;
+    StudioWorkspace workspace=StudioWorkspace::Explore;
+    bool navigation_open=true, inspector_open=false;
+    bool settings_open=false;
+    bool show_featured=true;
+    bool show_orbit_guides=true;
+    std::array<char,96> body_filter{};
+    int inspector_tab_request=-1;
     std::optional<MissionAssessment> mission_assessment;
     std::future<MissionAssessment> mission_assessment_job;
     std::string mission_assessment_document, mission_assessment_running;

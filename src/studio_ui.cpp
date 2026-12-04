@@ -3,10 +3,13 @@
 #include "planet_sandbox/solar_system.h"
 #include "planet_sandbox/planet_visual.h"
 #include "planet_sandbox/celestial_dynamics.h"
+#include "planet_sandbox/studio_theme.h"
+#include "planet_sandbox/studio_orbit_guides.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -742,82 +745,108 @@ void edit_motion(StudioState& state) {
     draw_studio_orbital_editor(state);
 }
 
-void draw_sidebar(StudioState& state, float width) {
-    ImGui::BeginChild("##sidebar", ImVec2(width, 0), ImGuiChildFlags_Borders);
+std::string scene_body_label(const BodySpec& body) { return body.name; }
+void draw_featured_story(StudioState& state,const char* id,const char* title,const char* subtitle,int illustration) {
+    const auto a=ImGui::GetCursorScreenPos();
+    const float width=ImGui::GetContentRegionAvail().x;
+    const bool clicked=ImGui::InvisibleButton(id,{width,132});
+    auto* draw=ImGui::GetWindowDrawList();
+    draw->AddRectFilled(a,{a.x+width,a.y+132},ImGui::IsItemHovered()?IM_COL32(39,39,39,235):IM_COL32(24,24,24,225),2);
+    auto* heading=studio_heading_font();if(!heading)heading=ImGui::GetFont();
+    draw->AddText(heading,heading->FontSize,{a.x+16,a.y+15},IM_COL32(242,242,242,255),title,nullptr,width-75);
+    draw->AddText({a.x+16,a.y+106},IM_COL32(196,157,88,255),subtitle);
+    const ImVec2 center{a.x+width-42,a.y+74};
+    if(illustration==0) {
+        draw->AddCircleFilled(center,24,IM_COL32(43,94,122,255),40);
+        draw->AddEllipse(center,{23,8},IM_COL32(122,170,151,210),.6f,40,3);
+        draw->AddCircle(center,26,IM_COL32(110,174,206,75),40,1);
+    }else if(illustration==1) {
+        draw->AddCircleFilled(center,20,IM_COL32(23,23,25,255),40);
+        draw->AddCircle(center,23,IM_COL32(213,178,107,220),48,2);
+        draw->AddCircle(center,27,IM_COL32(213,178,107,55),48,3);
+    }else {
+        draw->AddLine({center.x-28,center.y+20},{center.x+29,center.y-26},IM_COL32(89,164,183,200),1);
+        draw->AddRectFilled({center.x-8,center.y-7},{center.x+7,center.y+8},IM_COL32(209,181,119,255));
+        draw->AddRectFilled({center.x-31,center.y-5},{center.x-11,center.y+6},IM_COL32(47,74,102,255));
+        draw->AddRectFilled({center.x+11,center.y-5},{center.x+31,center.y+6},IM_COL32(47,74,102,255));
+    }
+    if(!clicked)return;
+    if(illustration==0)activate_studio_preset(state,DemoPreset::EarthTerrain);
+    else if(illustration==1)apply_studio_celestial_preset(state,3);
+    else {select_studio_workspace(state,StudioWorkspace::Experiment);start_studio_mission(state,"orbit-change");}
+}
+void draw_sidebar(StudioState& state,float width) {
+    const bool compact=width<100;
+    const auto screen=ImGui::GetIO().DisplaySize;
+    const auto layout=studio_layout(screen.x,screen.y,state.navigation_open,studio_inspector_visible(state));
+    ImGui::BeginChild("##sidebar",ImVec2(width,layout.body_height),ImGuiChildFlags_Borders);
     ImGui::BeginDisabled(state.camera_transition.has_value());
-    ImGui::TextUnformatted(state.session.project().solar_system ? "CHOOSE A PLANET" : "BODIES");
+    if(ImGui::Button(compact?">":"SOLAR SYSTEM   <###Navigation",ImVec2(-1,0)))state.navigation_open=!state.navigation_open;
+    const bool featured=!compact && effective_studio_workspace(state)==StudioWorkspace::Explore &&
+        !state.design_view && state.session.mode()==SessionMode::Design && state.session.project().solar_system;
+    if(featured) {
+        if(ImGui::Button("Featured"))state.show_featured=true;
+        ImGui::SameLine();if(ImGui::Button("Bodies"))state.show_featured=false;
+    }
+    const bool show_stories=featured&&state.show_featured;
+    if(!compact && !show_stories) {
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##body-search","Find a body",state.body_filter.data(),state.body_filter.size());
+        ImGui::Spacing();
+    }
+    const float footer=compact?90:100;
+    ImGui::BeginChild("##objects",ImVec2(0,std::max(60.f,ImGui::GetContentRegionAvail().y-footer)));
+    if(show_stories) {
+        ImGui::BeginDisabled(state.session.playing()||state.demos.active()!=DemoPreset::None);
+        draw_featured_story(state,"earth-story","A closer\nlook at Earth","SURFACE  /  ATMOSPHERE",0);
+        ImGui::Spacing();
+        draw_featured_story(state,"eclipse-story","Into the\nMoon's shadow","LIGHT  /  ECLIPSE",1);
+        ImGui::Spacing();
+        draw_featured_story(state,"mission-story","Shape a\nnew orbit","PROBE  /  EXPERIMENT",2);
+        ImGui::EndDisabled();
+    }else {
+    for(std::size_t i=0;i<state.session.project().bodies.size();++i) {
+        const auto& body=state.session.project().bodies[i];const auto name=scene_body_label(body);
+        const std::string filter=state.body_filter.data();
+        if(!filter.empty()&&body.name.find(filter)==std::string::npos&&name.find(filter)==std::string::npos&&body.id.find(filter)==std::string::npos)continue;
+        std::string visible=compact?body.name.substr(0,2):name;
+        if(!compact)std::transform(visible.begin(),visible.end(),visible.begin(),[](unsigned char c){return char(std::toupper(c));});
+        const std::string label=visible+"###"+body.name+"##"+body.id;
+        if(ImGui::Selectable(label.c_str(),state.selected==int(i),ImGuiSelectableFlags_None,ImVec2(0,compact?34:36)))select_studio_body(state,int(i));
+        ImGui::SetItemTooltip("%s / %s",name.c_str(),body.id.c_str());
+    }
+    }
+    ImGui::EndChild();
     ImGui::Separator();
-    for (std::size_t i = 0; i < state.session.project().bodies.size(); ++i) {
-        const auto& body = state.session.project().bodies[i];
-        const bool selected = state.selected == static_cast<int>(i);
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Header, {0.12f, 0.36f, 0.37f, 1.0f});
-        if (ImGui::Selectable((body.name + "##" + body.id).c_str(), selected)) {
-            select_studio_body(state, static_cast<int>(i));
-        }
-        ImGui::SetItemTooltip("%s %s", state.session.mode() == SessionMode::Design &&
-            state.demos.active() != DemoPreset::Collision ? "Design" : "Select", body.name.c_str());
-        if (selected) ImGui::PopStyleColor();
-    }
-    const bool can_edit = state.session.mode() == SessionMode::Design &&
-                          state.demos.active() != DemoPreset::Collision;
-    if (!state.session.project().solar_system) {
-      ImGui::BeginDisabled(!can_edit || state.session.project().bodies.size() >= 32);
-      if (ImGui::Button("Add planet", ImVec2(-1, 0))) {
-        try {
-            state.session.add_planet();
-            select_body(state, static_cast<int>(state.session.project().bodies.size()) - 1);
-            state.notice.clear();
-        } catch (const std::exception& error) {
-            state.notice = error.what();
-        }
-    }
-      ImGui::EndDisabled();
-      ImGui::BeginDisabled(!can_edit || state.selected == 0);
-      if (ImGui::Button("Remove", ImVec2(-1, 0))) {
-        Project next = state.session.project();
-        next.bodies.erase(next.bodies.begin() + state.selected);
-        replace_project(state, std::move(next));
-    }
-      ImGui::EndDisabled();
-    }
-
-    ImGui::Spacing();
-    ImGui::SeparatorText("Project");
-    ImGui::InputText("##path", state.path.data(), state.path.size());
-    if (ImGui::Button("Save", ImVec2((width - 28) * 0.5f, 0))) save_project(state);
-    ImGui::SameLine();
-    ImGui::BeginDisabled(state.session.playing() || state.demos.active()==DemoPreset::Collision);
-    if (ImGui::Button("Load", ImVec2(-1, 0))) load_project(state);
+    if(!compact) {
+        ImGui::TextDisabled("%s",state.history.dirty()?"Unsaved changes":"Project saved");
+        if(ImGui::Button("Save",ImVec2((width-32)*.5f,0)))save_project(state);
+        ImGui::SameLine();
+    } else if(ImGui::Button("S###Save",ImVec2(-1,0)))save_project(state);
+    ImGui::BeginDisabled(state.session.playing()||state.demos.active()==DemoPreset::Collision);
+    if(ImGui::Button(compact?"L###Load":"Load",ImVec2(-1,0)))load_project(state);
     ImGui::EndDisabled();
-    ImGui::TextColored(state.history.dirty() ? ImVec4(1.0f, 0.76f, 0.36f, 1.0f) :
-                                             ImVec4(0.58f, 0.74f, 0.64f, 1.0f),
-                       "%s", state.history.dirty() ? "Unsaved changes" : "No unsaved changes");
-    const bool history_locked = !can_edit || state.compare_baseline ||
-        (state.design_view && state.compare_design);
-    ImGui::BeginDisabled(history_locked || !state.history.can_undo());
-    if (ImGui::Button("Undo", ImVec2((width - 28) * 0.5f, 0))) undo_studio_edit(state);
-    if (state.history.can_undo()) ImGui::SetItemTooltip("Undo: %s", state.history.undo_label().c_str());
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(history_locked || !state.history.can_redo());
-    if (ImGui::Button("Redo", ImVec2(-1, 0))) redo_studio_edit(state);
-    if (state.history.can_redo()) ImGui::SetItemTooltip("Redo: %s", state.history.redo_label().c_str());
-    ImGui::EndDisabled();
-    if (state.recovery_writer) ImGui::TextDisabled("Recovery draft enabled");
-    if (!state.recovery_error.empty()) {
-        ImGui::TextWrapped("%s", state.recovery_error.c_str());
-        if (state.recovery_blocked && ImGui::Button("Discard unreadable draft")) discard_studio_draft(state);
-    }
-    if (!state.notice.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, state.notice == "Saved" || state.notice == "Loaded" ||
-                                              state.notice == "Body reset"
-                                              ? ImVec4(0.45f, 0.8f, 0.66f, 1.0f)
-                                              : ImVec4(0.94f, 0.45f, 0.41f, 1.0f));
-        ImGui::TextWrapped("%s", state.notice.c_str());
-        ImGui::PopStyleColor();
-    }
-    ImGui::Spacing();
+    ImGui::SetItemTooltip("%s","Open the project path; edit its location in the File menu.");
+    ImGui::EndDisabled();ImGui::EndChild();
+}
+void draw_scene_settings(StudioState& state) {
+    if(!state.settings_open)return;
+    ImGui::SetNextWindowSize({560,600},ImGuiCond_FirstUseEver);
+    ImGui::Begin("Scene and display###scene-settings",&state.settings_open);
+    const bool can_edit=state.session.mode()==SessionMode::Design&&state.demos.active()!=DemoPreset::Collision;
+    ImGui::BeginDisabled(state.camera_transition.has_value());
     ImGui::SeparatorText("View");
+    if(state.session.project().solar_system && state.demos.active()==DemoPreset::None) {
+        const bool dated=state.session.project().duration_days>0;
+        ImGui::SetNextItemWidth(-1);
+        if(ImGui::BeginCombo("Simulation mode",dated?"Dated trajectory / Horizons":"Theoretical simulation")) {
+            if(ImGui::Selectable("Theoretical simulation",!dated))start_studio_simulation_mode(state,StudioSimulationMode::Theoretical);
+            if(ImGui::Selectable("Dated trajectory / Horizons",dated))start_studio_simulation_mode(state,StudioSimulationMode::Real2026);
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::TextWrapped(state.render.true_scale?"Physical sizes. Orbital distances use the project's units.":"Illustrative sizes. Display scale changes appearance; gravity uses physical initial states.");
     ImGui::BeginDisabled(!can_edit);
     float extent = static_cast<float>(state.session.project().view_extent);
     if (ImGui::SliderFloat("Extent", &extent, 1.0f, 20.0f)) {
@@ -867,9 +896,23 @@ void draw_sidebar(StudioState& state, float width) {
     if(ImGui::SliderInt("CPU workers",&workers,0,16,workers==0?"Auto":"%d"))state.render.workers=workers;
     ImGui::SetItemTooltip("Auto selects a bounded worker count; 1 keeps the serial reference renderer.");
     draw_studio_celestial_controls(state);
+
+    ImGui::Spacing();ImGui::SeparatorText("Experiments and methods");
     draw_studio_experiment_controls(state);
-    ImGui::EndDisabled();
-    ImGui::EndChild();
+    if(!state.session.project().solar_system) {
+        ImGui::BeginDisabled(!can_edit);
+        ImGui::BeginDisabled(state.session.project().bodies.size()>=32);
+        if(ImGui::Button("Add planet")) {
+            try{state.session.add_planet();select_body(state,int(state.session.project().bodies.size()-1));}catch(const std::exception& e){state.notice=e.what();}
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(state.selected==0);
+        if(ImGui::Button("Remove")) {
+            auto p=state.session.project();p.bodies.erase(p.bodies.begin()+state.selected);replace_project(state,std::move(p));
+        }
+        ImGui::EndDisabled();ImGui::EndDisabled();
+    }
+    ImGui::EndDisabled();ImGui::End();
 }
 
 std::string body_name(const Project& project, const std::string& id) {
@@ -998,16 +1041,20 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
         state.pixel_disclosure.close_details();
         state.trace_event_index = 0;
     }
-    ImGui::BeginChild("##inspector", ImVec2(width, 0), ImGuiChildFlags_Borders);
+    const auto screen=ImGui::GetIO().DisplaySize;
+    const auto layout=studio_layout(screen.x,screen.y,state.navigation_open,true);
+    ImGui::BeginChild("##inspector", ImVec2(width,layout.body_height), ImGuiChildFlags_Borders);
     ImGui::BeginDisabled(state.camera_transition.has_value());
     const bool simulating = state.session.mode() == SessionMode::Simulate ||
                             state.demos.active() == DemoPreset::Collision;
     const bool switched_stage = simulating != state.inspector_was_simulating;
+    if(switched_stage && state.inspector_tab_request<0 && !state.select_pixel_tab)
+        state.inspector_tab_request=0;
     state.inspector_was_simulating = simulating;
     ImGui::TextUnformatted(simulating ? "SIMULATION" : "PLANET DESIGN");
     ImGui::Separator();
     const auto& body = state.session.project().bodies[state.selected];
-    ImGui::TextColored({0.50f, 0.88f, 0.83f, 1.0f}, "%s", body.name.c_str());
+    ImGui::TextColored({0.50f, 0.88f, 0.83f, 1.0f}, "%s", scene_body_label(body).c_str());
     if (!state.session.project().solar_system) {
       ImGui::BeginDisabled(state.session.mode() != SessionMode::Design);
       ImGui::InputText("Name", state.name.data(), state.name.size());
@@ -1028,7 +1075,7 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
     state.pixel_tab_active = false;
     state.design_tab_active = false;
     if (ImGui::BeginTabBar("##inspector-tabs")) {
-        const auto stage_tab_flags = switched_stage && !state.select_pixel_tab ? ImGuiTabItemFlags_SetSelected : 0;
+        const auto stage_tab_flags = (((switched_stage && !state.select_pixel_tab)&&state.inspector_tab_request!=1&&state.inspector_tab_request!=2)||state.inspector_tab_request==0) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem(simulating ? "Simulation" :
                                state.session.project().solar_system ? "Design" : "Appearance",
                                nullptr, stage_tab_flags)) {
@@ -1043,7 +1090,7 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
                 ImGui::Spacing();
                 ImGui::TextWrapped("Shape %s using its original surface, atmosphere and features.", body.name.c_str());
                 ImGui::PushStyleColor(ImGuiCol_Button, {0.12f, 0.38f, 0.39f, 1.0f});
-                if (ImGui::Button(("Design " + body.name).c_str(), {-1, 0})) {
+                if (ImGui::Button(("Design "+body.name).c_str(), {-1, 0})) {
                     begin_studio_design_focus(state, state.selected);
                 }
                 ImGui::PopStyleColor();
@@ -1075,8 +1122,9 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
           }
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(simulating && state.demos.active()!=DemoPreset::Collision ? "Experiment" : simulating ? "Initial state" : "Orbit / Physics")) {
+        if (ImGui::BeginTabItem(simulating && state.demos.active()!=DemoPreset::Collision ? "Experiment" : simulating ? "Initial state" : "Orbit / Physics",nullptr,state.inspector_tab_request==1?ImGuiTabItemFlags_SetSelected:0)) {
           if (simulating) {
+            if(state.workspace==StudioWorkspace::Experiment)draw_studio_experiment_controls(state);
             draw_studio_orbit_controls(state);
             if(state.demos.active()==DemoPreset::Collision || ImGui::CollapsingHeader("Initial conditions"))
                 draw_initial_motion(state.demos.project(state.session.project()).bodies[state.selected]);
@@ -1084,13 +1132,14 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
           else {
             ImGui::BeginDisabled(state.session.mode() != SessionMode::Design ||
                                  state.demos.active() == DemoPreset::Collision);
+            if(state.workspace==StudioWorkspace::Experiment)draw_studio_experiment_controls(state);
             edit_motion(state);
             ImGui::EndDisabled();
           }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Pixel", nullptr,
-                                state.select_pixel_tab ? ImGuiTabItemFlags_SetSelected : 0)) {
+                                (state.select_pixel_tab||state.inspector_tab_request==2) ? ImGuiTabItemFlags_SetSelected : 0)) {
             state.pixel_tab_active = true;
             // Entering Pixel selects the tool its instructions describe. Do this only
             // on entry, so disabling Inspect or resetting the view remains effective.
@@ -1104,7 +1153,7 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
         }
         ImGui::EndTabBar();
     }
-    state.select_pixel_tab = false;
+    state.select_pixel_tab = false;state.inspector_tab_request=-1;
     ImGui::EndDisabled();
     ImGui::EndChild();
 }
@@ -1161,7 +1210,8 @@ std::vector<SceneNameTag> draw_scene_names(StudioState& state, const StudioRende
                 }
             }
         }
-        const auto& name = state.session.project().bodies[marker.body_index].name;
+        auto name = state.session.project().bodies[marker.body_index].name;
+        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::toupper(c));});
         const char* end = name.c_str() + name.size();
         const float max_text_width = std::max(20.0f, std::min(150.0f, size.x - 24.0f));
         while (end > name.c_str() && ImGui::CalcTextSize(name.c_str(), end).x > max_text_width) {
@@ -1188,8 +1238,7 @@ std::vector<SceneNameTag> draw_scene_names(StudioState& state, const StudioRende
             const ImVec2 leader{center, p.y + tag_size.y <= a.y ? a.y : b.y};
             draw->AddLine(leader, {p.x, p.y + tag_size.y * 0.5f},
                           selected ? IM_COL32(106, 220, 210, 130) : IM_COL32(160, 180, 200, 75));
-            draw->AddRectFilled(p, q, IM_COL32(12, 21, 31, 225), 4.0f);
-            if (selected) draw->AddRect(p, q, accent, 4.0f);
+            if (selected)draw->AddCircle({center,(a.y+b.y)*.5f},std::max(8.f,(b.x-a.x)*.6f),accent,32,1);
             draw->AddText({p.x + 7, p.y + 4}, accent, name.c_str(), end);
             tags.push_back({marker.body_index, p, q});
             break;
@@ -1202,7 +1251,16 @@ std::vector<SceneNameTag> draw_scene_names(StudioState& state, const StudioRende
 void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput& input,
                 const RenderFrame& frame,
                 bool flip_image_y, float width) {
-    ImGui::BeginChild("##scene", ImVec2(width, 0));
+    const auto display=ImGui::GetIO().DisplaySize;
+    const auto layout=studio_layout(display.x,display.y,state.navigation_open,studio_inspector_visible(state));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,{0,0,0,0});
+    ImGui::BeginChild("##scene", display,ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    float image_fit=std::min(display.x/frame.image.width,display.y/frame.image.height);
+    ImVec2 texture_size(frame.image.width*image_fit,frame.image.height*image_fit);
+    ImVec2 texture_origin={(display.x-texture_size.x)*.5f,(display.y-texture_size.y)*.5f};
+    ImGui::SetCursorScreenPos({layout.navigation_width+40,84});
+    ImGui::BeginGroup();ImGui::PushItemWidth(std::max(100.f,layout.scene_width*.5f));
     const SceneSnapshot& snapshot = input.snapshot;
     ImGui::BeginDisabled(state.camera_transition.has_value());
     if (ImGui::Button("Reset view")) {
@@ -1233,7 +1291,12 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             if (ImGui::Button("Back to system")) return_studio_overview(state);
         }
     }
-    ImGui::SameLine();
+    if(state.workspace==StudioWorkspace::Explore && !state.design_view &&
+       effective_studio_workspace(state)!=StudioWorkspace::Analyze) {
+        ImGui::SameLine();
+        if(ImGui::Button("Details"))state.inspector_open=!state.inspector_open;
+    }
+    if(effective_studio_workspace(state)==StudioWorkspace::Analyze) {
     if (ImGui::Checkbox("Compare", &state.compare_modes)) {
         state.differences = {};
         state.selected_pixel_x = state.selected_pixel_y = -1;
@@ -1302,19 +1365,12 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             }
         }
     }
-    const bool orbit_lab = state.session.project().solar_system &&
-                           state.session.mode() == SessionMode::Simulate &&
-                           state.demos.active() == DemoPreset::None;
-    if (orbit_lab) {
-        const double current_time = snapshot.time;
-        float time = static_cast<float>(current_time);
-        const float max_time = static_cast<float>(studio_timeline_limit(state));
-        ImGui::SetNextItemWidth(std::max(160.0f, ImGui::GetContentRegionAvail().x - 65.0f));
-        if (ImGui::SliderFloat("Time", &time, 0.0f, max_time, "%.2f",
-                               ImGuiSliderFlags_AlwaysClamp)) {
-            seek_studio_time(state, time);
-        }
     }
+    ImGui::SameLine();
+    if(ImGui::Button("View"))ImGui::OpenPopup("##view-options");
+    if(ImGui::BeginPopup("##view-options")) {
+    ImGui::Checkbox("Orbit guides",&state.show_orbit_guides);
+    ImGui::SetItemTooltip("Instantaneous two-body ellipses, derived from current position and velocity. Not future trajectories.");
     if (state.session.project().solar_system && state.demos.active() == DemoPreset::None) {
         const auto scope_button = [&](const char* label, StudioOverview overview) {
             const bool active = !state.design_view && !state.collision_replay &&
@@ -1331,20 +1387,43 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         if (ImGui::Checkbox("Protect sizes", &protect)) set_studio_size_protection(state, protect);
         ImGui::SetItemTooltip("Limit display scale to the baseline size so enlarged bodies do not hide the inner planets.\n"
                               "Switch off to restore your exaggerated sizes. Physics and saved parameters are unchanged.");
-        ImGui::TextDisabled("Illustrative sizes / %s", state.protect_display_sizes ? "size protection on" : "original scale");
+    }    ImGui::EndPopup();
     }
     ImGui::EndDisabled();
-    ImGui::Separator();
+    ImGui::PopItemWidth();ImGui::EndGroup();
+    if(frame.panel_count>1 || state.inspect_pixel || state.pixel_tab_active) {
+        const float left=layout.navigation_width+40;
+        const float right=display.x-layout.inspector_width-36;
+        const float top=ImGui::GetItemRectMax().y+16;
+        const float bottom=display.y-layout.timeline_height-36;
+        image_fit=std::max(.01f,std::min(std::max(1.f,right-left)/frame.image.width,
+            std::max(1.f,bottom-top)/frame.image.height));
+        texture_size={frame.image.width*image_fit,frame.image.height*image_fit};
+        texture_origin={left+(right-left-texture_size.x)*.5f,top+std::max(0.f,(bottom-top-texture_size.y)*.5f)};
+    }
+    ImGui::GetBackgroundDrawList()->AddImage(texture,texture_origin,{texture_origin.x+texture_size.x,texture_origin.y+texture_size.y},
+        flip_image_y?ImVec2(0,1):ImVec2(0,0),flip_image_y?ImVec2(1,0):ImVec2(1,1));
     const int image_width = frame.image.width;
     const int image_height = frame.image.height;
-    const ImVec2 available = ImGui::GetContentRegionAvail();
-    const float image_space_height = std::max(100.0f, available.y - 70.0f);
-    const float fit = std::min(available.x / image_width, image_space_height / image_height);
-    const ImVec2 size(image_width * fit, image_height * fit);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (available.x - size.x) * 0.5f));
-    const ImVec2 top_left = ImGui::GetCursorScreenPos();
-    ImGui::Image(texture, size, flip_image_y ? ImVec2(0, 1) : ImVec2(0, 0),
-                 flip_image_y ? ImVec2(1, 0) : ImVec2(1, 1));
+    const float fit=texture_size.x/image_width;
+    const ImVec2 size=texture_size,top_left=texture_origin;
+    if(state.show_orbit_guides && studio_scene_annotations_visible(state) && !state.design_view &&
+       state.simulation_follow_id.empty() && state.local_extent==0 && state.demos.active()==DemoPreset::None && frame.panel_count==1) {
+        const auto& shown=state.frame_cache.displayed_input?*state.frame_cache.displayed_input:input;
+        const ImU32 colors[]={IM_COL32(174,151,187,100),IM_COL32(185,157,74,120),IM_COL32(63,164,190,160),
+            IM_COL32(186,110,68,130),IM_COL32(166,146,111,110),IM_COL32(186,169,131,100),IM_COL32(88,157,166,90),IM_COL32(82,116,174,90)};
+        auto* draw=ImGui::GetWindowDrawList();
+        for(const auto& orbit:studio_osculating_orbits(shown.project,shown.snapshot)) {
+            const auto body=std::find_if(shown.project.bodies.begin(),shown.project.bodies.end(),[&](const auto& b){return b.id==orbit.id;});
+            const int index=body==shown.project.bodies.end()?0:std::max(0,int(body->kind)-int(BodyKind::Mercury));
+            const auto color=colors[index%8];
+            for(std::size_t i=1;i<orbit.points.size();++i) {
+                const auto a=studio_orbit_project(shown,frame,orbit.points[i-1]),b=studio_orbit_project(shown,frame,orbit.points[i]);
+                if(a&&b)draw->AddLine({top_left.x+float(a->x)*fit,top_left.y+float(flip_image_y?image_height-a->y:a->y)*fit},
+                    {top_left.x+float(b->x)*fit,top_left.y+float(flip_image_y?image_height-b->y:b->y)*fit},color,.8f);
+            }
+        }
+    }
     const auto name_tags = draw_scene_names(state, input, frame, top_left, size, flip_image_y);
     if (frame.panel_count == 2) {
         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -1616,12 +1695,129 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         if (x != state.selected_pixel_x || y != state.selected_pixel_y)
             select_studio_pixel(state, x, y);
     }
-    const auto workflow = studio_workflow(state);
-    ImGui::TextColored({0.43f, 0.83f, 0.79f, 1.0f}, "%s", workflow.title.c_str());
-    ImGui::PushStyleColor(ImGuiCol_Text, {0.65f, 0.72f, 0.80f, 1.0f});
-    ImGui::TextWrapped("%s", workflow.hint.c_str());
-    ImGui::PopStyleColor();
     ImGui::EndChild();
+}
+
+void draw_workspace_header(StudioState& state) {
+    ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(ImGui::GetIO().DisplaySize.x>=1160?"PLANET STUDIO  /  SOLAR SYSTEM":"PLANET STUDIO");
+    ImGui::SameLine(0,28);
+    const auto active=effective_studio_workspace(state);
+    const auto tab=[&](const char* text,StudioWorkspace workspace) {
+        if(active==workspace)ImGui::PushStyleColor(ImGuiCol_Button,{.18f,.18f,.18f,.65f});
+        if(ImGui::Button(text,{82,0}))select_studio_workspace(state,workspace);
+        if(active==workspace) {
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddLine({a.x,b.y},{b.x,b.y},IM_COL32(88,183,208,220),1);
+            ImGui::PopStyleColor();
+        }
+    };
+    tab("Explore",StudioWorkspace::Explore);ImGui::SameLine();
+    tab("Experiment",StudioWorkspace::Experiment);ImGui::SameLine();
+    tab("Analyze",StudioWorkspace::Analyze);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowWidth()-198.f));
+    if(ImGui::Button("File",{72,0}))ImGui::OpenPopup("##file");
+    ImGui::SameLine();if(ImGui::Button("Settings",{96,0}))state.settings_open=!state.settings_open;
+    if(ImGui::BeginPopup("##file")) {
+        ImGui::TextDisabled("%s","Current project");ImGui::SetNextItemWidth(360);
+        ImGui::InputText("##project-path",state.path.data(),state.path.size());
+        if(ImGui::MenuItem("Save","Ctrl+S"))save_project(state);
+        ImGui::BeginDisabled(state.session.playing()||state.demos.active()==DemoPreset::Collision);
+        if(ImGui::MenuItem("Load","Ctrl+O"))load_project(state);
+        ImGui::EndDisabled();ImGui::Separator();
+        const bool editable=state.session.mode()==SessionMode::Design&&!state.camera_transition&&!state.compare_baseline&&
+            !(state.design_view&&state.compare_design)&&state.demos.active()!=DemoPreset::Collision;
+        if(ImGui::MenuItem("Undo","Ctrl+Z",false,editable&&state.history.can_undo()))undo_studio_edit(state);
+        if(ImGui::MenuItem("Redo","Ctrl+Shift+Z",false,editable&&state.history.can_redo()))redo_studio_edit(state);
+        if(!state.recovery_error.empty()) {
+            ImGui::Separator();ImGui::TextWrapped("%s",state.recovery_error.c_str());
+            if(state.recovery_blocked && ImGui::Button("Discard unreadable draft"))discard_studio_draft(state);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::Separator();
+}
+void draw_transport(StudioState& state,float width,float height) {
+    ImGui::BeginChild("##transport",{width,height},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginDisabled(state.camera_transition.has_value());
+    const bool demo=state.demos.active()==DemoPreset::Collision;
+    const bool simulation=state.session.mode()==SessionMode::Simulate;
+    const auto snapshot=state.demos.snapshot(state.session.snapshot());
+    if(!demo&&!simulation) {
+        if(ImGui::Button("Run simulation",{140,0}))ImGui::OpenPopup("##start-simulation");
+        if(ImGui::BeginPopup("##start-simulation")) {
+            if(ImGui::Selectable("Theoretical Simulation"))start_studio_simulation_mode(state,StudioSimulationMode::Theoretical);
+            ImGui::BeginDisabled(!state.session.project().solar_system);
+            if(ImGui::Selectable("2026 Real Trajectory"))start_studio_simulation_mode(state,StudioSimulationMode::Real2026);
+            ImGui::EndDisabled();ImGui::EndPopup();
+        }
+        ImGui::SameLine();ImGui::TextDisabled("%s","Select a body, or open Experiment to start a task.");
+    }else {
+        const bool playing=demo?state.demos.playing():state.collision_replay?state.collision_replay->playing:state.session.playing();
+        if(playback_button(playing,state.compare_modes)) {
+            if(demo)state.demos.set_playing(!playing);
+            else if(state.collision_replay) {
+                if(snapshot.time>=state.collision_replay->end_time)replay_studio_collision(state,state.collision_replay->event);
+                else state.collision_replay->playing=!playing;
+            } else state.session.set_playing(!playing);
+        }
+        ImGui::SameLine();
+        if(ImGui::Button("Step")) {
+            if(demo)state.demos.step(.025);
+            else{cancel_studio_collision_replay(state);state.session.step(.025);}
+            ++state.scene_generation;
+        }
+        ImGui::SameLine();if(ImGui::Button("Reset")) {
+            if(demo)state.demos.reset();else{cancel_studio_collision_replay(state);state.session.reset_simulation();}
+            ++state.scene_generation;
+        }
+        ImGui::SameLine();float speed=float(state.session.speed());ImGui::SetNextItemWidth(130);
+        ImGui::BeginDisabled(state.collision_replay.has_value());
+        if(ImGui::SliderFloat("Speed",&speed,.1f,20.f,"%.1fx"))state.session.set_speed(speed);
+        ImGui::EndDisabled();ImGui::SameLine();
+        if(state.session.project().duration_days>0)ImGui::Text("%s TDB",simulation_calendar_date(state.session.project(),snapshot.time).c_str());
+        else ImGui::Text("%s %.2f","Time",snapshot.time);
+        ImGui::SameLine();
+        if(ImGui::Button(demo?"Exit demo":"Design")) {
+            if(demo)exit_studio_preset(state);else return_studio_design(state);
+        }
+    }
+    const double maximum=studio_timeline_limit(state),zero=0;
+    double time=snapshot.time;
+    ImGui::BeginDisabled(!simulation||demo);
+    ImGui::SetNextItemWidth(-1);
+    if(ImGui::SliderScalar("##timeline",ImGuiDataType_Double,&time,&zero,&maximum,"%.2f",ImGuiSliderFlags_AlwaysClamp))seek_studio_time(state,time);
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    ImGui::EndDisabled();
+    const float x0=a.x+8,x1=b.x-8,y=b.y+4;
+    std::optional<CollisionEvent> requested_replay;
+    std::optional<double> requested_time;
+    const auto event_marker=[&](double event_time,const char* label,ImU32 color,int id,const CollisionEvent* collision) {
+        if(event_time<0||event_time>maximum||maximum<=0)return;
+        const float x=x0+float(event_time/maximum)*(x1-x0);
+        auto* draw=ImGui::GetWindowDrawList();draw->AddCircleFilled({x,y},4,color);
+        ImGui::SetCursorScreenPos({x-6,y-5});ImGui::PushID(id);ImGui::InvisibleButton("##event",{12,12});
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s / t=%.3f",label,event_time);
+        if(ImGui::IsItemClicked()&&!state.camera_transition&&simulation&&!demo) {
+            if(collision)requested_replay=*collision;else requested_time=event_time;
+        }
+        ImGui::PopID();
+    };
+    if(state.session.project().experiment) {
+        int index=0;for(const auto& burn:state.session.project().experiment->impulses)
+            event_marker(burn.time,"Velocity intervention",IM_COL32(99,210,200,255),index++,nullptr);
+    }
+    int index=2000;for(const auto& collision:state.session.observed_events())
+        event_marker(collision.time,"Collision / replay",IM_COL32(239,167,88,255),index++,&collision);
+    if(requested_replay)replay_studio_collision(state,*requested_replay);
+    else if(requested_time)seek_studio_time(state,*requested_time);
+    ImGui::SetCursorScreenPos({a.x,b.y+15});
+    if(!state.notice.empty()) {
+        ImGui::TextDisabled("%s",state.notice.c_str());
+        ImGui::SetItemTooltip("%s",state.notice.c_str());
+    }
+    else ImGui::TextDisabled("%s","Drag to orbit  /  Scroll to zoom  /  Pause to change velocity");
+    ImGui::EndDisabled();ImGui::EndChild();
 }
 
 } // namespace
@@ -1928,6 +2124,7 @@ void activate_studio_preset(StudioState& state, DemoPreset preset) {
         throw std::logic_error("Return to Design before starting a demo");
     }
     state.demos.activate(preset, state.session.project());
+    state.inspector_open = true;
     state.camera_transition.reset();
     if (!state.saved_view) {
         state.saved_view = StudioState::SavedView{state.selected, state.render.camera,
@@ -2125,127 +2322,33 @@ void draw_studio(StudioState& state, ImTextureID texture, const StudioRenderInpu
     update_studio_document(state, 0.0);
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
     ImGui::Begin("Planet Studio", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
-    ImGui::TextUnformatted("PLANET STUDIO");
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(210.0f);
-    ImGui::BeginDisabled(state.camera_transition.has_value());
-    if (state.demos.active() == DemoPreset::Collision) {
-        ImGui::TextDisabled("COLLISION DEMO");
-        ImGui::SameLine();
-        if (ImGui::Button("Exit demo")) exit_studio_preset(state);
-        ImGui::SameLine();
-        if (playback_button(state.demos.playing(), state.compare_modes)) {
-            state.demos.set_playing(!state.demos.playing());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Step")) {
-            state.demos.step(0.025);
-            ++state.scene_generation;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset")) {
-            state.demos.reset();
-            ++state.scene_generation;
-        }
-        ImGui::SameLine();
-        float speed = static_cast<float>(state.session.speed());
-        ImGui::SetNextItemWidth(130.0f);
-        if (ImGui::SliderFloat("Speed", &speed, 0.1f, 20.0f, "%.1fx")) state.session.set_speed(speed);
-        ImGui::SameLine();
-        ImGui::Text("t=%.3f", input.snapshot.time);
-    } else if (state.session.mode() == SessionMode::Design) {
-        ImGui::TextDisabled("DESIGN");
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button, {0.12f, 0.38f, 0.39f, 1.0f});
-        if (ImGui::Button("Run simulation")) ImGui::OpenPopup("Choose simulation mode");
-        ImGui::SetItemTooltip("Choose 2026 real trajectories or the original theoretical simulation.");
-        ImGui::PopStyleColor();
-        if (ImGui::BeginPopup("Choose simulation mode")) {
-            ImGui::TextUnformatted("Simulation mode");
-            ImGui::Separator();
-            if (ImGui::Selectable("2026 Real Trajectory", false, ImGuiSelectableFlags_None,
-                                  ImVec2(240, 0)) && state.session.project().solar_system) {
-                start_studio_simulation_mode(state, StudioSimulationMode::Real2026);
-            }
-            ImGui::TextDisabled("Nov 28, 2025 - Nov 28, 2026 (TDB)");
-            ImGui::TextDisabled("Horizons initial states; approximate simulation.");
-            ImGui::Separator();
-            if (ImGui::Selectable("Theoretical Simulation")) {
-                start_studio_simulation_mode(state, StudioSimulationMode::Theoretical);
-            }
-            ImGui::TextDisabled("Original teaching orbits and DIY collision physics.");
-            ImGui::EndPopup();
-        }
-    } else {
-        if (ImGui::Button("Design")) return_studio_design(state);
-        ImGui::SameLine();
-        const bool playing=state.collision_replay?state.collision_replay->playing:state.session.playing();
-        if (playback_button(playing, state.compare_modes)) {
-            if(state.collision_replay) {
-                if(state.session.snapshot().time>=state.collision_replay->end_time)
-                    replay_studio_collision(state,state.collision_replay->event);
-                else state.collision_replay->playing=!state.collision_replay->playing;
-            } else state.session.set_playing(!state.session.playing());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Step")) {
-            cancel_studio_collision_replay(state);
-            state.session.step(0.025);
-            ++state.scene_generation;
-            state.timeline_horizon = std::max(state.timeline_horizon,
-                                               std::ceil(state.session.snapshot().time));
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset")) {
-            cancel_studio_collision_replay(state);
-            state.session.reset_simulation();
-            ++state.scene_generation;
-            state.timeline_horizon = 80.0;
-        }
-        ImGui::SameLine();
-        float speed = static_cast<float>(state.session.speed());
-        ImGui::SetNextItemWidth(130.0f);
-        ImGui::BeginDisabled(state.collision_replay.has_value());
-        if (ImGui::SliderFloat("Speed", &speed, 0.1f, 20.0f, "%.1fx")) state.session.set_speed(speed);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::Text("t=%.3f", input.snapshot.time);
-    }
-    ImGui::EndDisabled();
-    ImGui::Separator();
-
-    if (state.session.mode() == SessionMode::Simulate && state.demos.active() == DemoPreset::None) {
-        ImGui::BeginDisabled(state.camera_transition.has_value());
-        const bool real = state.session.project().duration_days > 0;
-        ImGui::SetNextItemWidth(225);
-        if (ImGui::BeginCombo("Simulation mode", real ? "2026 Real Trajectory" : "Theoretical Simulation")) {
-            if (state.session.project().solar_system && ImGui::Selectable("2026 Real Trajectory", real))
-                start_studio_simulation_mode(state, StudioSimulationMode::Real2026);
-            if (ImGui::Selectable("Theoretical Simulation", !real))
-                start_studio_simulation_mode(state, StudioSimulationMode::Theoretical);
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("Switching modes restarts the simulation. DIY initial conditions are kept for this session.");
-        ImGui::SameLine();
-        ImGui::TextDisabled(real ? "Nov 2025 - Nov 2026 | Approximate" : "Teaching orbits / DIY physics");
-        ImGui::EndDisabled();
-        ImGui::Separator();
-    }
-
-    const float total = ImGui::GetContentRegionAvail().x;
-    const float sidebar = std::clamp(total * 0.19f, 190.0f, 235.0f);
-    const float inspector = std::clamp(total * 0.25f, 275.0f, 335.0f);
-    draw_sidebar(state, sidebar);
-    ImGui::SameLine();
-    draw_scene(state, texture, input, frame, flip_image_y,
-               std::max(300.0f, total - sidebar - inspector - 16.0f));
-    ImGui::SameLine();
-    draw_inspector(state, frame, inspector);
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBackground |
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    const auto layout=studio_layout(io.DisplaySize.x,io.DisplaySize.y,state.navigation_open,studio_inspector_visible(state));
+    ImGui::SetCursorScreenPos({0,0});draw_scene(state,texture,input,frame,flip_image_y,io.DisplaySize.x);
+    ImGui::SetCursorScreenPos({20,80});draw_sidebar(state,layout.navigation_width);
+    if(layout.inspector_width>0) {
+        ImGui::SetCursorScreenPos({io.DisplaySize.x-layout.inspector_width-20,80});
+        draw_inspector(state,frame,layout.inspector_width);
+    } else {state.design_tab_active=false;state.pixel_tab_active=false;}
+    const float transport_x=std::max(20.f,layout.navigation_width+40);
+    ImGui::SetCursorScreenPos({transport_x,io.DisplaySize.y-layout.timeline_height-20});
+    ImGui::PushItemWidth(std::max(80.f,io.DisplaySize.x-transport_x-20));
+    draw_transport(state,io.DisplaySize.x-transport_x-20,layout.timeline_height);
+    ImGui::PopItemWidth();
+    ImGui::SetCursorScreenPos({0,0});
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,{.02f,.02f,.02f,.35f});
+    ImGui::BeginChild("##header",{io.DisplaySize.x,64},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor();draw_workspace_header(state);ImGui::EndChild();
+    draw_scene_settings(state);
     if (!io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
         (io.KeyCtrl || io.KeySuper)) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        if(ImGui::IsKeyPressed(ImGuiKey_S,false))save_project(state);
+        else if(ImGui::IsKeyPressed(ImGuiKey_O,false)&&!state.session.playing()&&state.demos.active()!=DemoPreset::Collision)load_project(state);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
             if (io.KeyShift) redo_studio_edit(state); else undo_studio_edit(state);
         } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) redo_studio_edit(state);
     }

@@ -1,3 +1,4 @@
+#include "planet_sandbox/studio_theme.h"
 #include "planet_sandbox/studio_ui.h"
 #include "planet_sandbox/solar_system.h"
 #include "planet_sandbox/numerical_diagnostics.h"

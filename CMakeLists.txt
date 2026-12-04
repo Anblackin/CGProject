@@ -259,9 +259,26 @@ if(PLANET_BUILD_DESKTOP)
     target_link_libraries(imgui PUBLIC glfw)
 
     add_library(planet_studio_support STATIC
+        src/studio_theme.cpp src/studio_workspace.cpp src/studio_orbit_guides.cpp
         src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_celestial.cpp src/studio_experiments.cpp src/studio_difference.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
         src/project_history.cpp src/project_recovery.cpp src/studio_document.cpp)
     target_link_libraries(planet_studio_support PUBLIC planet_core imgui Threads::Threads)
+    foreach(studio_test_name theme workspace shell orbit_guides)
+        add_executable(planet_studio_${studio_test_name}_tests tests/studio_${studio_test_name}_tests.cpp)
+        if(studio_test_name STREQUAL "theme")
+            target_sources(planet_studio_theme_tests PRIVATE src/studio_theme.cpp)
+            target_include_directories(planet_studio_theme_tests PRIVATE include)
+            target_link_libraries(planet_studio_theme_tests PRIVATE imgui)
+        else()
+            target_link_libraries(planet_studio_${studio_test_name}_tests PRIVATE planet_studio_support)
+        endif()
+        if(MSVC)
+            target_compile_options(planet_studio_${studio_test_name}_tests PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(planet_studio_${studio_test_name}_tests PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME planet_studio_${studio_test_name}_tests COMMAND planet_studio_${studio_test_name}_tests)
+    endforeach()
     add_executable(planet_runtime_probe src/runtime_probe_main.cpp)
     target_link_libraries(planet_runtime_probe PRIVATE planet_studio_support)
 

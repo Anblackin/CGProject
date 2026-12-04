@@ -1,5 +1,6 @@
 #include "planet_sandbox/renderer.h"
 #include "planet_sandbox/studio_ui.h"
+#include "planet_sandbox/studio_theme.h"
 #include "planet_sandbox/studio_render_pipeline.h"
 #include "planet_sandbox/solar_system.h"
 
@@ -33,17 +34,18 @@ int main(int argc, char** argv) {
         planet_sandbox::StudioState state(
             planet_sandbox::open_studio_project(std::filesystem::u8path(path), argc <= 1), path);
         planet_sandbox::initialize_studio_document(state);
+        planet_sandbox::initialize_studio_presentation(state);
 
         glfwSetErrorCallback(glfw_error);
         if (!glfwInit()) throw std::runtime_error("Could not initialize GLFW");
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-        GLFWwindow* window = glfwCreateWindow(1280, 800, "Planet Studio", nullptr, nullptr);
+        GLFWwindow* window = glfwCreateWindow(1440, 900, "Planet Studio", nullptr, nullptr);
         if (!window) {
             glfwTerminate();
             throw std::runtime_error("Could not create the editor window");
         }
-        glfwSetWindowSizeLimits(window, 1100, 700, GLFW_DONT_CARE, GLFW_DONT_CARE);
+        glfwSetWindowSizeLimits(window, 960, 640, GLFW_DONT_CARE, GLFW_DONT_CARE);
         glfwMakeContextCurrent(window);
         glfwSwapInterval(1);
 
@@ -51,8 +53,7 @@ int main(int argc, char** argv) {
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-        ImGui::StyleColorsDark();
-        ImGui::GetStyle().WindowRounding = 0.0f;
+        planet_sandbox::configure_studio_theme();
         ImGui_ImplGlfw_InitForOpenGL(window, true);
         ImGui_ImplOpenGL3_Init("#version 130");
 
@@ -77,6 +78,9 @@ int main(int argc, char** argv) {
             planet_sandbox::update_studio_document(state, std::max(0.0, now - previous));
             previous = now;
 
+            int viewport_width=0,viewport_height=0;
+            glfwGetWindowSize(window,&viewport_width,&viewport_height);
+            planet_sandbox::resize_studio_viewport(state,float(viewport_width),float(viewport_height));
             const auto input = planet_sandbox::make_studio_render_input(state);
             const auto& frame = pipeline.update(state, input, now);
             const auto& image = frame.image;

@@ -10,6 +10,7 @@
 #include <sstream>
 #include <thread>
 #include <imgui_internal.h>
+#include "studio_test_ui.h"
 #include <nlohmann/json.hpp>
 using namespace planet_sandbox;
 static void dated_predictions_stop_at_the_end_of_the_year() {
@@ -147,9 +148,7 @@ int main() {
         const auto input=make_studio_render_input(state);const auto frame=render_studio_frame(state,input);
         const auto draw=[&]{ImGui::NewFrame();draw_studio(state,1,input,frame,false);ImGui::Render();};
         draw();draw();
-        ImGuiWindow* sidebar=nullptr;
-        for(ImGuiWindow* window:ImGui::GetCurrentContext()->Windows)
-            if(std::string(window->Name).find("##sidebar")!=std::string::npos)sidebar=window;
+        auto* sidebar=studio_test_window("##sidebar_");
         assert(sidebar);
         ImGui::ActivateItemByID(sidebar->GetID("Load"));draw();
         assert(state.pending_load); // paused experiment can open the load/discard prompt
