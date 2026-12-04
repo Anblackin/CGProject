@@ -664,7 +664,7 @@ void draw_sidebar(StudioState& state, float width) {
     ImGui::InputText("##path", state.path.data(), state.path.size());
     if (ImGui::Button("Save", ImVec2((width - 28) * 0.5f, 0))) save_project(state);
     ImGui::SameLine();
-    ImGui::BeginDisabled(!can_edit);
+    ImGui::BeginDisabled(state.session.playing() || state.demos.active()==DemoPreset::Collision);
     if (ImGui::Button("Load", ImVec2(-1, 0))) load_project(state);
     ImGui::EndDisabled();
     ImGui::TextColored(state.history.dirty() ? ImVec4(1.0f, 0.76f, 0.36f, 1.0f) :
@@ -738,6 +738,11 @@ void draw_sidebar(StudioState& state, float width) {
         }
         ImGui::EndDisabled();
     }
+    ImGui::Spacing();
+    ImGui::SeparatorText("Rendering");
+    int workers=state.render.workers;
+    if(ImGui::SliderInt("CPU workers",&workers,0,16,workers==0?"Auto":"%d"))state.render.workers=workers;
+    ImGui::SetItemTooltip("Auto selects a bounded worker count; 1 keeps the serial reference renderer.");
     ImGui::EndDisabled();
     ImGui::EndChild();
 }
@@ -792,12 +797,12 @@ void draw_simulation_inspector(StudioState& state) {
     ImGui::PopStyleColor();
     if (collision_demo) {
         ImGui::TextWrapped("Temporary Earth and Mars demo. Your DIY project is preserved.");
-    } else if (project.solar_system) {
+    } else if (project.solar_system || project.experiment) {
         ImGui::Spacing();
         ImGui::Checkbox("Reference orbit", &state.show_reference_orbit);
         ImGui::SetItemTooltip("Compare this planet's path with the original solar-system catalog at the same time.");
         if (state.show_reference_orbit) {
-            ImGui::TextColored({0.95f, 0.64f, 0.24f, 1.0f}, "Catalog orbit");
+            ImGui::TextColored({0.95f, 0.64f, 0.24f, 1.0f}, project.experiment ? "Original branch" : "Catalog orbit");
             ImGui::SameLine();
             ImGui::TextColored({0.43f, 0.75f, 0.75f, 1.0f}, "DIY orbit");
         }
@@ -905,8 +910,12 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
           }
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(simulating ? "Initial state" : "Orbit / Physics")) {
-          if (simulating) draw_initial_motion(state.demos.project(state.session.project()).bodies[state.selected]);
+        if (ImGui::BeginTabItem(simulating && state.demos.active()!=DemoPreset::Collision ? "Experiment" : simulating ? "Initial state" : "Orbit / Physics")) {
+          if (simulating) {
+            draw_studio_orbit_controls(state);
+            if(state.demos.active()==DemoPreset::Collision || ImGui::CollapsingHeader("Initial conditions"))
+                draw_initial_motion(state.demos.project(state.session.project()).bodies[state.selected]);
+          }
           else {
             ImGui::BeginDisabled(state.session.mode() != SessionMode::Design ||
                                  state.demos.active() == DemoPreset::Collision);
@@ -1155,7 +1164,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     const bool brush_canvas = state.design_view && state.design_tab_active &&
         state.session.mode()==SessionMode::Design && !state.inspect_pixel && !state.compare_modes &&
         !state.pixel_tab_active && !state.compare_baseline && state.canvas_tool==StudioCanvasTool::Sculpt;
-    if (!state.camera_transition && mouse_over_scene && !state.storm_drag) {
+    if (!state.camera_transition && mouse_over_scene && !state.storm_drag && !state.velocity_drag) {
         const float wheel = ImGui::GetIO().MouseWheel;
         if (wheel != 0.0f) {
             if (brush_canvas && ImGui::GetIO().KeyShift) {
@@ -1175,9 +1184,10 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     const bool sculpting = design_canvas && state.design_tab_active && !state.inspect_pixel && !state.compare_modes &&
                            !state.pixel_tab_active &&
                            !state.camera_transition && state.canvas_tool==StudioCanvasTool::Sculpt;
-    const ImGuiMouseButton rotate_button = design_canvas || state.inspect_pixel || state.pixel_tab_active
+    const ImGuiMouseButton rotate_button = design_canvas || state.inspect_pixel || state.pixel_tab_active ||
+        (state.velocity_tool && state.session.mode()==SessionMode::Simulate)
         ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-    if (!state.camera_transition && !state.storm_drag && mouse_over_scene &&
+    if (!state.camera_transition && !state.storm_drag && !state.velocity_drag && mouse_over_scene &&
         ImGui::IsMouseDragging(rotate_button, 2.0f)) {
         const ImVec2 delta = ImGui::GetIO().MouseDelta;
         state.render.camera.yaw += delta.x * 0.006;
@@ -1204,6 +1214,39 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         return ImVec2(top_left.x+float(p.x)*fit,
             top_left.y+float(flip_image_y?image_height-p.y:p.y)*fit);
     };
+    const bool orbit_canvas=state.session.mode()==SessionMode::Simulate &&
+        !state.session.playing() && !state.inspect_pixel && !state.pixel_tab_active && !state.compare_modes &&
+        !state.camera_transition && state.demos.active()!=DemoPreset::Collision;
+    const bool orbit_tool=orbit_canvas && state.velocity_tool;
+    if(state.velocity_drag && ImGui::IsKeyPressed(ImGuiKey_Escape))finish_studio_velocity_drag(state,false);
+    if(state.velocity_drag && (!frame_interactive||!orbit_tool))finish_studio_velocity_drag(state,false);
+    if(state.velocity_drag && !ImGui::IsMouseDown(ImGuiMouseButton_Left))finish_studio_velocity_drag(state,true);
+    if(orbit_canvas && frame_interactive) {
+        auto* draw=ImGui::GetWindowDrawList();
+        draw->PushClipRect(top_left,{top_left.x+size.x,top_left.y+size.y},true);
+        if(state.prediction) {
+            const auto& id=state.session.project().bodies[state.selected].id;
+            for(const auto& trail:state.prediction->trails)if(trail.id==id)
+                for(std::size_t i=1;i<trail.points.size();++i) {
+                    const auto a=studio_orbit_project(shown,frame,trail.points[i-1]);
+                    const auto b=studio_orbit_project(shown,frame,trail.points[i]);
+                    if(a&&b)draw->AddLine(screen(*a),screen(*b),IM_COL32(87,227,238,220),1.8f);
+                }
+        }
+        if(const auto handle=studio_velocity_handle(state,shown,frame)) {
+            const auto a=screen(handle->origin),b=screen(handle->tip);
+            draw->AddLine(a,b,IM_COL32(255,210,115,255),2);
+            draw->AddCircleFilled(b,6,IM_COL32(255,210,115,255));
+            draw->AddText({b.x+10,b.y-10},IM_COL32(255,225,170,255),"Drag velocity");
+            if(mouse_over_scene && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                const auto p=pixel_mouse();begin_studio_velocity_drag(state,shown,frame,{double(p.first),double(p.second)});
+            }
+        }
+        if(state.velocity_drag && mouse_over_scene && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const auto p=pixel_mouse();move_studio_velocity_drag(state,shown,frame,{double(p.first),double(p.second)});
+        }
+        draw->PopClipRect();
+    }
     const auto outline=[&](Vec2 uv,double radius,ImU32 color) {
         const auto points=studio_surface_outline(shown,frame,state.selected,uv,radius);
         for(std::size_t i=1;i<points.size();++i) if(points[i-1]&&points[i])
@@ -1290,7 +1333,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         }
     }
     if (frame_interactive && !state.camera_transition && mouse_over_scene &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !state.velocity_drag) {
         const ImVec2 mouse = ImGui::GetMousePos();
         const int x = std::clamp(static_cast<int>((mouse.x - top_left.x) / size.x * image_width),
                                  0, image_width - 1);
@@ -1563,6 +1606,7 @@ void exit_studio_preset(StudioState& state) {
 }
 
 void advance_studio(StudioState& state, double real_seconds) {
+    update_studio_prediction(state);
     if (state.camera_transition) {
         StudioCameraTransition& flight = *state.camera_transition;
         if (std::isfinite(real_seconds) && real_seconds > 0.0) {
@@ -1617,7 +1661,7 @@ StudioRenderInput make_studio_render_input(const StudioState& state) {
     StudioRenderInput result{state.demos.project(state.session.project()),
                              state.demos.snapshot(state.session.snapshot()), state.render};
     if (state.show_reference_orbit && state.session.mode() == SessionMode::Simulate &&
-        state.session.project().solar_system) {
+        (state.session.project().solar_system || state.session.project().experiment)) {
         const std::string& id = state.session.project().bodies[state.selected].id;
         const auto reference = state.session.reference_snapshot();
         if (reference) {

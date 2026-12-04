@@ -124,9 +124,11 @@ bool save_studio_document(StudioState& state) {
         const bool preserve_unreadable = state.recovery_blocked;
         const auto unreadable_error = state.recovery_error;
         if (state.recovery_writer) state.recovery_writer->flush();
-        const auto document = project_document(state.session.project());
+        state.session.checkpoint_experiment();
+        const auto saved_project=state.session.project_for_save();
+        const auto document = project_document(saved_project);
         atomic_write_document(target, document);
-        state.history.record(state.session.project(), "Edit project");
+        state.history.record(saved_project, "Edit project");
         state.history.mark_saved();
         state.document_revision = state.session.project_revision();
         const auto previous = state.document_path;
@@ -151,13 +153,14 @@ bool save_studio_document(StudioState& state) {
 }
 
 bool load_studio_document(StudioState& state, const std::filesystem::path& path, bool discard_edits) {
-    if (state.session.mode() != SessionMode::Design || state.camera_transition) return false;
+    if (state.session.playing() || state.camera_transition) return false;
     if (state.history.dirty() && !discard_edits) { state.pending_load = path; return false; }
     try {
         const auto target = document_identity(path);
         std::ifstream input(target);
         if (!input) throw std::runtime_error("Cannot open project path");
         auto project = read_project(input);
+        SandboxSession candidate(std::move(project)); // replay before replacing the open document
         if (state.recovery_writer) {
             if (state.history.dirty() && state.document_path != target &&
                 !state.recovery_blocked && !state.recovery_offer) checkpoint(state);
@@ -165,7 +168,7 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
             if (discard_edits && state.document_path == target) state.recovery_writer->clear(target);
         }
         if (state.demos.active() != DemoPreset::None) exit_studio_preset(state);
-        state.session.replace_project(std::move(project));
+        state.session=std::move(candidate);
         state.history.reset_saved(state.session.project());
         state.document_revision = state.session.project_revision();
         state.document_path = target;
@@ -197,8 +200,10 @@ void initialize_studio_document(StudioState& state) {
 
 void update_studio_document(StudioState& state, double elapsed_seconds) {
     state.document_clock += std::max(0.0, elapsed_seconds);
+    if(state.session.project().experiment && state.document_clock-state.last_document_edit>=1.0)
+        state.session.checkpoint_experiment();
     if (state.document_revision != state.session.project_revision()) {
-        state.history.record(state.session.project(), "Edit project");
+        state.history.record(state.session.project(), "Edit project",{},state.session.project().experiment?"experiment-playhead":"");
         edited(state);
     }
     if (!state.recovery_writer || state.recovery_offer || state.recovery_blocked) return;
@@ -228,6 +233,7 @@ void update_studio_document(StudioState& state, double elapsed_seconds) {
 
 void shutdown_studio_document(StudioState& state) {
     if (!state.recovery_writer) return;
+    state.session.checkpoint_experiment();
     update_studio_document(state, 0.0);
     try {
         if (state.history.dirty() && !state.recovery_offer && !state.recovery_blocked) checkpoint(state);
@@ -237,12 +243,16 @@ void shutdown_studio_document(StudioState& state) {
 }
 
 bool restore_studio_draft(StudioState& state) {
-    if (!state.recovery_offer || !can_edit(state)) return false;
+    if (!state.recovery_offer || state.session.playing() || state.camera_transition ||
+        state.demos.active()==DemoPreset::Collision) return false;
+    try {
     const auto document = state.recovery_offer->document;
-    if (state.source_unavailable) state.history.invalidate_saved();
-    auto project = project_from_document(state.recovery_offer->document);
-    if (!apply_studio_edit(state, std::move(project), "Restore draft") &&
-        state.history.current_document() != document) return false;
+    SandboxSession candidate(project_from_document(document));
+    auto history=state.history;
+    if(state.source_unavailable)history.invalidate_saved();
+    history.record(candidate.project(),"Restore draft");history.finish();
+    state.session=std::move(candidate);state.history=std::move(history);
+    edited(state);sync_name(state);
     state.checkpoint_document = state.protected_document = document;
     state.recovery_offer.reset();
     state.sculpt_history.clear();
@@ -252,6 +262,7 @@ bool restore_studio_draft(StudioState& state) {
     ++state.scene_generation;
     state.notice = "Draft restored - save to keep these changes";
     return true;
+    }catch(const std::exception& e){state.notice=std::string("Could not restore draft: ")+e.what();return false;}
 }
 
 void discard_studio_draft(StudioState& state) {

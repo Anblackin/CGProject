@@ -24,7 +24,7 @@ StudioWorkflow studio_workflow(const StudioState& state) {
     } else if (state.session.mode() == SessionMode::Simulate) {
         result.stage = StudioWorkflowStage::Simulation;
         result.title = "Simulating / " + name;
-        result.hint = "Select a planet to follow its orbit; select a collision to replay. Return to Design to edit.";
+        result.hint = "Pause and open Experiment to change velocity or predict an orbit. Select a collision to replay. Return to Design to edit.";
     } else if (state.design_view) {
         result.stage = StudioWorkflowStage::Design;
         result.title = "Designing / " + name;

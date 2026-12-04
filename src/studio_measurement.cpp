@@ -25,7 +25,7 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
     add(input.project.view_extent); add(input.project.display_scale);
     const auto& config = input.config;
     add(config.width); add(config.height);
-    add(config.filter_shading); add(config.preview_mesh);
+    add(config.filter_shading); add(config.preview_mesh); add(config.workers);
     add(config.camera.yaw); add(config.camera.pitch); add(config.camera.zoom);
     point(config.camera.target);
     add(state.compare_modes ? state.compare_left : config.sampling);

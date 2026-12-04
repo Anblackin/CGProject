@@ -11,6 +11,7 @@ void DemoPresets::activate(DemoPreset preset, const Project& source) {
     if (preset == DemoPreset::None) { clear(); return; }
     if (!source.solar_system) throw std::invalid_argument("Demos require the fixed solar system");
     validate_project(source);
+    pending_time_=0;
     if (preset == DemoPreset::Collision) {
         Project copy = source;
         BodySpec& earth = copy.bodies[3];
@@ -40,6 +41,7 @@ void DemoPresets::activate(DemoPreset preset, const Project& source) {
 void DemoPresets::clear() {
     active_ = DemoPreset::None;
     playing_ = false;
+    pending_time_=0;
     collision_simulation_.reset();
     collision_project_ = {};
     collision_physics_ = {};
@@ -58,6 +60,7 @@ void DemoPresets::set_playing(bool playing) {
         throw std::logic_error("Start the collision demo before playing");
     }
     playing_ = playing;
+    if(!playing)pending_time_=0;
 }
 
 void DemoPresets::advance(double real_seconds, double speed) {
@@ -66,8 +69,13 @@ void DemoPresets::advance(double real_seconds, double speed) {
         throw std::invalid_argument("Demo time and speed must be finite and positive");
     }
     if (!playing_) return;
-    if (real_seconds == 0.0) return;
-    step(std::min(real_seconds, 0.1) * speed);
+    const double now=collision_simulation_->snapshot().time;
+    pending_time_=std::min(100000.0-now,pending_time_+std::min(real_seconds,100000.0)*speed);
+    const double increment=std::min(pending_time_,std::max(.25,.1*speed));
+    pending_time_-=increment;
+    if(!collision_simulation_->snapshot().events.empty()){playing_=false;pending_time_=0;return;}
+    collision_simulation_->advance_to(now+increment);
+    if(!collision_simulation_->snapshot().events.empty()||now+increment>=100000){playing_=false;pending_time_=0;}
 }
 
 void DemoPresets::step(double simulated_seconds) {
@@ -75,12 +83,14 @@ void DemoPresets::step(double simulated_seconds) {
     if (!std::isfinite(simulated_seconds) || simulated_seconds <= 0.0) {
         throw std::invalid_argument("Demo step must be finite and positive");
     }
+    pending_time_=0;
     if (!collision_simulation_->snapshot().events.empty()) { playing_ = false; return; }
     collision_simulation_->advance_to(collision_simulation_->snapshot().time + simulated_seconds);
     if (!collision_simulation_->snapshot().events.empty()) playing_ = false;
 }
 
 void DemoPresets::reset() {
+    pending_time_=0;
     if (!collision_simulation_) throw std::logic_error("Start the collision demo before resetting");
     collision_simulation_ = std::make_unique<Simulation>(collision_physics_);
     playing_ = false;

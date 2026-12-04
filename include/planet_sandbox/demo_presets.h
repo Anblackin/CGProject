@@ -24,6 +24,7 @@ public:
 private:
     DemoPreset active_ = DemoPreset::None;
     bool playing_ = false;
+    double pending_time_=0;
     Project collision_project_;
     Project collision_physics_;
     std::unique_ptr<Simulation> collision_simulation_;

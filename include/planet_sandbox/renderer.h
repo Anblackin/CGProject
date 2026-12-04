@@ -100,6 +100,7 @@ struct RenderConfig {
     bool trace_process = true; // Only applies to a selected pixel; disable for timing.
     bool filter_shading = true;
     bool preview_mesh = false;
+    int workers = 0; // 0: bounded automatic selection; 1: serial reference; 2..32: tiles.
 };
 
 struct RenderFrame {

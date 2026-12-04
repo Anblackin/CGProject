@@ -1,0 +1,203 @@
+#include "planet_sandbox/studio_ui.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+namespace planet_sandbox {
+namespace {
+constexpr double tangent=.41421356237309503;
+struct V {double x,y,z;};
+V add(V a,V b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
+V scale(V a,double b){return {a.x*b,a.y*b,a.z*b};}
+double dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+struct Camera {
+    V view,right,up,position;
+    double image_scale;
+    Camera(const StudioRenderInput& input,const RenderFrame& frame) {
+        const auto& c=input.config.camera;
+        view={std::sin(c.yaw)*std::cos(c.pitch),std::sin(c.pitch),std::cos(c.yaw)*std::cos(c.pitch)};
+        right={std::cos(c.yaw),0,-std::sin(c.yaw)};
+        up={-std::sin(c.yaw)*std::sin(c.pitch),std::cos(c.pitch),-std::cos(c.yaw)*std::sin(c.pitch)};
+        position=add({c.target.x,c.target.y,0},scale(view,input.project.view_extent*1.35/tangent*c.zoom));
+        image_scale=frame.image.height/(2*tangent);
+    }
+};
+bool available(const StudioState& s) {
+    return s.session.mode()==SessionMode::Simulate && !s.session.playing() &&
+        s.demos.active()!=DemoPreset::Collision && !s.camera_transition && !s.design_view &&
+        !s.inspect_pixel && !s.pixel_tab_active && !s.compare_modes;
+}
+bool same_camera(const RenderCamera& a,const RenderCamera& b) {
+    return a.yaw==b.yaw && a.pitch==b.pitch && a.zoom==b.zoom && a.target.x==b.target.x && a.target.y==b.target.y;
+}
+std::string prediction_key(const StudioState& s) {
+    std::string key;
+    const auto add=[&](auto value){key.append(reinterpret_cast<const char*>(&value),sizeof(value));};
+    add(s.session.project_revision());add(s.scene_generation);add(s.session.snapshot().time);
+    add(s.selected);add(s.pending_delta.x);add(s.pending_delta.y);add(s.prediction_horizon);
+    return key;
+}
+const char* event_name(OrbitEventKind kind) {
+    switch(kind) {
+        case OrbitEventKind::ClosestApproach:return "Closest approach";
+        case OrbitEventKind::Periapsis:return "Periapsis";
+        case OrbitEventKind::Apoapsis:return "Apoapsis";
+        case OrbitEventKind::Escape:return "Unbound (two-body estimate)";
+        case OrbitEventKind::Collision:return "Collision";
+    }
+    return "Event";
+}
+}
+std::optional<Vec2> studio_orbit_project(const StudioRenderInput& input,const RenderFrame& frame,Vec2 world) {
+    if(frame.panel_count!=1||frame.image.width<=0||frame.image.height<=0)return {};
+    const Camera c(input,frame);
+    const V relative={world.x-c.position.x,world.y-c.position.y,-c.position.z};
+    const double depth=-dot(relative,c.view);if(depth<.05)return {};
+    return Vec2{frame.image.width*.5+dot(relative,c.right)*c.image_scale/depth,
+                frame.image.height*.5-dot(relative,c.up)*c.image_scale/depth};
+}
+std::optional<Vec2> studio_orbit_world(const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel) {
+    if(frame.panel_count!=1||frame.image.width<=0||frame.image.height<=0)return {};
+    const Camera c(input,frame);
+    const auto ray=add(scale(c.view,-1),add(scale(c.right,(pixel.x-frame.image.width*.5)/c.image_scale),
+                                         scale(c.up,(frame.image.height*.5-pixel.y)/c.image_scale)));
+    if(std::abs(ray.z)<1e-6)return {};
+    const double distance=-c.position.z/ray.z;if(distance<=0)return {};
+    return Vec2{c.position.x+distance*ray.x,c.position.y+distance*ray.y};
+}
+std::optional<StudioVelocityHandle> studio_velocity_handle(const StudioState& s,const StudioRenderInput& input,const RenderFrame& frame) {
+    if(!available(s)||!s.velocity_tool||input.snapshot.time!=s.session.snapshot().time||
+       s.selected<0||s.selected>=int(input.project.bodies.size()))return {};
+    const auto& id=s.session.project().bodies[s.selected].id;
+    if(input.project.bodies[s.selected].id!=id)return {};
+    const auto body=std::find_if(input.snapshot.bodies.begin(),input.snapshot.bodies.end(),[&](const auto& b){return b.id==id;});
+    if(body==input.snapshot.bodies.end())return {};
+    const auto origin=studio_orbit_project(input,frame,body->position);if(!origin)return {};
+    const auto adjacent=studio_orbit_world(input,frame,{origin->x+1,origin->y});if(!adjacent)return {};
+    const double world_pixel=std::hypot(adjacent->x-body->position.x,adjacent->y-body->position.y);
+    const double factor=s.velocity_drag?s.velocity_drag->scale:world_pixel*65/std::max(.15,std::hypot(body->velocity.x,body->velocity.y));
+    const auto tip=studio_orbit_project(input,frame,{body->position.x+(body->velocity.x+s.pending_delta.x)*factor,
+                                                   body->position.y+(body->velocity.y+s.pending_delta.y)*factor});
+    if(!tip)return {};
+    return StudioVelocityHandle{*origin,*tip,factor};
+}
+bool begin_studio_velocity_drag(StudioState& s,const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel) {
+    if(s.velocity_drag)return false;
+    const auto handle=studio_velocity_handle(s,input,frame);
+    if(!handle||std::hypot(pixel.x-handle->tip.x,pixel.y-handle->tip.y)>16)return false;
+    const auto& id=s.session.project().bodies[s.selected].id;
+    const auto body=std::find_if(input.snapshot.bodies.begin(),input.snapshot.bodies.end(),[&](const auto& b){return b.id==id;});
+    s.velocity_drag=StudioState::VelocityDrag{s.selected,s.scene_generation,input.snapshot.time,handle->scale,
+                                             body->position,body->velocity,input.config.camera};
+    return true;
+}
+bool move_studio_velocity_drag(StudioState& s,const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel) {
+    if(!s.velocity_drag)return false;
+    const auto& d=*s.velocity_drag;
+    if(!available(s)||d.body!=s.selected||d.generation!=s.scene_generation||d.time!=s.session.snapshot().time||
+       d.time!=input.snapshot.time||!same_camera(d.camera,input.config.camera)||!same_camera(d.camera,s.render.camera)) {
+        finish_studio_velocity_drag(s,false);return false;
+    }
+    const auto world=studio_orbit_world(input,frame,pixel);if(!world)return false;
+    const Vec2 delta{(world->x-d.position.x)/d.scale-d.velocity.x,(world->y-d.position.y)/d.scale-d.velocity.y};
+    if(!std::isfinite(delta.x)||!std::isfinite(delta.y)||std::hypot(delta.x,delta.y)>10000)return false;
+    s.pending_delta=delta;return true;
+}
+bool commit_studio_impulse(StudioState& s) {
+    if(!available(s))return false;
+    try {
+        const auto& id=s.session.project().bodies[s.selected].id;
+        const auto before=s.session.project_revision();
+        s.session.apply_impulse(id,s.pending_delta);
+        if(before==s.session.project_revision())return false;
+        s.history.finish();s.history.record(s.session.project(),"Velocity intervention",id);s.history.finish();
+        s.pending_delta={};s.prediction.reset();s.prediction_key.clear();++s.scene_generation;
+        s.notice="Velocity changed. Original branch is preserved.";return true;
+    }catch(const std::exception& e){s.notice=e.what();return false;}
+}
+void finish_studio_velocity_drag(StudioState& s,bool commit) {
+    if(!s.velocity_drag)return;
+    const auto d=*s.velocity_drag;s.velocity_drag.reset();
+    if(commit && d.body==s.selected && d.time==s.session.snapshot().time && d.generation==s.scene_generation) {
+        if(!commit_studio_impulse(s))s.pending_delta={};
+    }else s.pending_delta={};
+}
+void update_studio_prediction(StudioState& s) {
+    std::string context;
+    const auto add=[&](auto value){context.append(reinterpret_cast<const char*>(&value),sizeof(value));};
+    add(s.selected);add(s.scene_generation);add(s.session.snapshot().time);add(s.session.mode());
+    if(!s.orbit_context.empty() && s.orbit_context!=context) {
+        finish_studio_velocity_drag(s,false);s.pending_delta={};
+    }
+    s.orbit_context=context;
+    const bool enabled=available(s);
+    const auto key=enabled?prediction_key(s):std::string{};
+    if(s.prediction_job.valid() && s.prediction_job.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        try {
+            auto prediction=s.prediction_job.get();
+            if(enabled && key==s.prediction_running_key){s.prediction=std::move(prediction);s.prediction_key=key;}
+        }catch(const std::exception& e){s.notice=e.what();s.prediction_key=key;}
+    }
+    if(!enabled){s.prediction.reset();s.prediction_key.clear();return;}
+    if(s.prediction_key!=key)s.prediction.reset();
+    if(s.prediction_job.valid()||s.prediction_key==key)return;
+    try {
+        std::optional<VelocityImpulse> pending;
+        if(s.pending_delta.x!=0||s.pending_delta.y!=0)pending=VelocityImpulse{s.session.snapshot().time,s.session.project().bodies[s.selected].id,s.pending_delta};
+        auto input=s.session.prediction_input(pending);
+        const double duration=std::min(s.prediction_horizon,100000-s.session.snapshot().time);
+        if(duration<=0)return;
+        s.prediction_running_key=key;
+        s.prediction_job=std::async(std::launch::async,[input=std::move(input),duration]() mutable {
+            return predict_orbit(*input.simulation,duration,96,input.future);
+        });
+    }catch(const std::exception& e){s.notice=e.what();s.prediction_key=key;}
+}
+void draw_studio_orbit_controls(StudioState& s) {
+    if(s.demos.active()==DemoPreset::Collision)return;
+    ImGui::SeparatorText("Orbit experiment");
+    if(s.session.pending_time()>.01)ImGui::Text("Catching up: %.3f simulation units",s.session.pending_time());
+    if(s.session.playing()) {ImGui::TextWrapped("Pause to change velocity and preview a future orbit.");return;}
+    ImGui::Checkbox("Drag velocity arrow",&s.velocity_tool);
+    ImGui::TextWrapped("Right drag rotates while the velocity tool is active.");
+    double values[2]={s.pending_delta.x,s.pending_delta.y};
+    const bool changed_x=ImGui::InputDouble("Delta vx",&values[0],.01,.1,"%.5f");
+    const bool changed_y=ImGui::InputDouble("Delta vy",&values[1],.01,.1,"%.5f");
+    if(changed_x||changed_y) {
+        if(std::isfinite(values[0])&&std::isfinite(values[1])&&std::hypot(values[0],values[1])<=10000)s.pending_delta={values[0],values[1]};
+    }
+    if(ImGui::Button("Apply velocity change"))commit_studio_impulse(s);
+    ImGui::SameLine();if(ImGui::Button("Clear delta"))s.pending_delta={};
+    if(s.session.project().experiment) {
+        if(ImGui::Button("Undo last intervention") && s.session.undo_impulse()) {
+            s.pending_delta={};++s.scene_generation;
+            s.history.finish();s.history.record(s.session.project(),"Undo intervention");s.history.finish();
+        }
+        if(s.session.project().experiment) {
+            ImGui::Text("%zu interventions",s.session.project().experiment->impulses.size());
+            for(std::size_t i=0;i<s.session.project().experiment->impulses.size();++i) {
+                const auto event=s.session.project().experiment->impulses[i];ImGui::PushID(int(i));
+                if(ImGui::SmallButton(("t="+std::to_string(event.time)).c_str()))seek_studio_time(s,event.time);
+                ImGui::SameLine();ImGui::Text("%s  dv=(%.3f, %.3f)",event.body.c_str(),event.delta.x,event.delta.y);ImGui::PopID();
+            }
+        }
+    }
+    float horizon=float(s.prediction_horizon);
+    if(ImGui::SliderFloat("Predict ahead",&horizon,.5f,32.0f,"%.1f"))s.prediction_horizon=horizon;
+    ImGui::TextDisabled("Cyan: predicted. Orange: reference branch.");
+    if(!s.prediction) {ImGui::TextDisabled("Computing prediction...");return;}
+    ImGui::TextWrapped("Events are sampled estimates. Unbound uses a two-body approximation.");
+    const std::string id=s.session.project().bodies[s.selected].id;
+    int shown=0;
+    const bool pending=s.pending_delta.x!=0||s.pending_delta.y!=0;
+    for(const auto& e:s.prediction->events)if(e.body==id||e.other==id) {
+        ImGui::PushID(shown++);
+        ImGui::BeginDisabled(pending);
+        if(ImGui::SmallButton(("t="+std::to_string(e.time)).c_str()))seek_studio_time(s,e.time);
+        ImGui::EndDisabled();ImGui::SameLine();ImGui::TextWrapped("%s: %s / %s",event_name(e.kind),e.body.c_str(),e.other.c_str());
+        ImGui::PopID();if(shown>=12)break;
+    }
+    if(pending)ImGui::TextWrapped("Apply or clear the pending change before jumping to an event.");
+}
+}

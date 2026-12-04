@@ -4,6 +4,8 @@
 
 ## 当前功能与阅读入口
 
+第一版运行模式新增 CPU 分块并行、慢帧时间补偿，以及暂停时的速度箭头、预测轨迹、干预分支和保存回放。操作和测量入口见 [第一版运行模式](docs/SIMULATION_V1.md)。
+
 当前实现包含三项反馈及后续修复：
 
 1. **真实像素过程记录。** 在 `Pixel → Details → Processing history` 中查看实际覆盖、深度测试、着色位置、透明混合和写入。各级手动展开，收起父层或更换目标时重置下级。
@@ -39,7 +41,7 @@ cmake --build build --config Release --parallel 6
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-桌面配置注册 10 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
+桌面配置注册 16 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出，以及并行一致性、时间推进、实验回放/导出和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
 
 构建完成后启动桌面端：
 
@@ -47,7 +49,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./build/planet_studio
 ```
 
-使用 Windows Visual Studio 等多配置生成器时，构建与测试命令仍带 `--config Release`、`-C Release`；程序通常位于 `build/Release/planet_studio.exe`。以下其他可执行程序也需按生成器采用对应的子目录和 `.exe` 后缀。Windows GUI 待进行原生环境验证。
+使用 Windows Visual Studio 等多配置生成器时，构建与测试命令仍带 `--config Release`、`-C Release`；程序通常位于 `build/Release/planet_studio.exe`。以下其他可执行程序也需按生成器采用对应的子目录和 `.exe` 后缀。第一版已使用 Visual Studio 2022 完成原生构建、自动测试与 OpenGL 界面渲染检查。
 
 ### 仅构建命令行版本
 
@@ -59,7 +61,7 @@ cmake --build build-headless --config Release --parallel 6
 ctest --test-dir build-headless -C Release --output-on-failure
 ```
 
-此配置注册 7 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
+此配置注册 12 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
 
 ## 命令行导出与离线采样对比
 
@@ -126,8 +128,8 @@ ctest --test-dir build-headless -C Release --output-on-failure
 
 单采样在中心着色，SSAA 在各合格样本着色，MSAA 为每个三角形片段/像素共享一次完整着色；一个像素可能包含多个三角形和效果。细纹理与阴影仍可能出现局部跳变。颜色在线性空间合成，最后转换为显示颜色。完整过程只跟踪当前选中的一个像素，最多 4096 条事件。
 
-本轮文档整理在 macOS 上重新完成 Release 构建，桌面配置 9/9、无界面配置 6/6 自动测试通过；命令行帮助、单图与状态导出、批量对比导出均实际运行通过。构建复用了本机已有依赖源码，桌面启动程序已构建并核对路径。本轮验证覆盖构建、自动测试和命令行导出入口；首次联网下载与人工界面复测待补充。
+历史文档整理在 macOS 上完成过 Release 构建、自动测试、命令行单图与状态导出，以及批量对比导出。第一版升级在 Windows/MSVC 和 WSL/Linux 上重新完成 Release 构建、完整测试与 OpenGL 界面渲染检查，具体范围见 [第一版运行模式](docs/SIMULATION_V1.md)。首次完整联网依赖获取、人工全流程操作与本版 macOS 复测待补充。
 
-技术说明保留开发阶段的专项覆盖/光栅器内存与数值检查、界面操作、固定场景图像和多轮计时结果。Windows/Linux 原生 GUI 待验证。
+技术说明保留开发阶段的专项覆盖/光栅器内存与数值检查、界面操作、固定场景图像和多轮计时结果。新运行模式的文件、回放及图像一致性由对应测试覆盖。
 
 REBOUND 使用 GPL-3.0；依赖和素材授权需随项目一并遵守。项目采用教学比例和简化场景，用于图形学展示与分析。各向异性纹理过滤、时间滤波及进一步的阴影积分列为后续研究方向。
