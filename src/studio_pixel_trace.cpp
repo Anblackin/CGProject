@@ -215,6 +215,8 @@ void draw_pixel_process(StudioState& state, const PixelTrace& trace) {
             if(shading.centroid_issue!=TracePointIssue::None)
                 ImGui::TextWrapped("Centroid not used: %s.",point_issue_name(shading.centroid_issue));
             color_value("Calculated RGB", shading.linear_rgb);
+            ImGui::Text("Sun visible: %.3f%%",shading.solar_visibility*100);
+            for(const auto& id:shading.occluders)ImGui::TextWrapped("Occluder: %s",id.c_str());
             std::string recipients;
             for (int s = 0; s < int(event.samples.size()); ++s)
                 if (event.samples[s].shading_index == i && event.samples[s].action == TraceAction::Written)
@@ -255,6 +257,7 @@ void draw_pixel_process(StudioState& state, const PixelTrace& trace) {
     disclosure.resolve = ImGui::TreeNode("Final resolve");
     if (disclosure.resolve) {
         color_value("All final samples averaged", trace.resolved_linear_rgb);
+        ImGui::Text("Display exposure %.2f EV; %s",trace.exposure_ev,trace.tone_mapping?"Reinhard + gamma 2.2":"gamma 2.2");
         ImGui::TextWrapped("Display RGB: %u, %u, %u (after display conversion)",
                            trace.display_rgb[0], trace.display_rgb[1], trace.display_rgb[2]);
         ImGui::TreePop();

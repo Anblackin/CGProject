@@ -42,6 +42,8 @@ struct TraceShading {
     TraceShadingLocation location = TraceShadingLocation::Sample;
     TracePointIssue center_issue = TracePointIssue::None;
     TracePointIssue centroid_issue = TracePointIssue::None;
+    double solar_visibility=1;
+    std::vector<std::string> occluders;
 };
 
 struct TraceSampleStep {
@@ -81,13 +83,16 @@ struct PixelTrace {
     std::vector<TraceSample> initial_samples;
     std::vector<TraceEvent> events;
     std::array<double, 3> resolved_linear_rgb{};
+    double exposure_ev=0;
+    bool tone_mapping=false;
 };
 
 struct RenderCamera {
     double yaw = 0.0;
     double pitch = 0.0;
+    double roll = 0.0;
     double zoom = 1.0;
-    Vec2 target;
+    WorldVec3 target;
 };
 
 struct RenderConfig {
@@ -101,6 +106,15 @@ struct RenderConfig {
     bool filter_shading = true;
     bool preview_mesh = false;
     int workers = 0; // 0: bounded automatic selection; 1: serial reference; 2..32: tiles.
+    bool true_scale=false;
+    bool eclipses=false;
+    bool tone_mapping=false;
+    bool photographic=false;
+    bool celestial_sky=false;
+    bool temporal_view=false;
+    double exposure_ev=0;
+    double bloom=0;
+    double near_clip=.05;
 };
 
 struct RenderFrame {
@@ -118,10 +132,13 @@ struct RenderFrame {
     std::array<double, 2> panel_render_ms{};
     int panel_count = 1;
     std::array<SamplingMode, 2> panel_sampling{SamplingMode::Single, SamplingMode::Single};
+    std::vector<float> linear_rgb;
+    std::vector<double> depth;
 };
 
 RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
                          const RenderConfig& config);
+double visible_body_radius(const Project& project,const BodySpec& spec,double collision_radius,bool true_scale);
 RenderFrame render_comparison_scene(const Project& project, const SceneSnapshot& snapshot,
                                     const RenderConfig& config, SamplingMode left,
                                     SamplingMode right, bool right_first = false);

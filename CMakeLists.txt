@@ -65,8 +65,11 @@ add_library(planet_core
     src/demo_presets.cpp
     src/session.cpp
     src/orbit_prediction.cpp
+    src/celestial_dynamics.cpp
     src/renderer.cpp
     src/raster_renderer.cpp
+    src/celestial_optics.cpp
+    src/viewing_history.cpp
     src/triangle_coverage.cpp
     src/aa_benchmark.cpp
     src/png_writer.cpp)
@@ -90,6 +93,30 @@ if(WIN32)
 endif()
 
 enable_testing()
+add_executable(planet_optics_v2_tests tests/optics_v2_tests.cpp)
+target_link_libraries(planet_optics_v2_tests PRIVATE planet_core)
+if(MSVC)
+    target_compile_options(planet_optics_v2_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(planet_optics_v2_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME planet_optics_v2_tests COMMAND planet_optics_v2_tests)
+add_executable(planet_dynamics_v2_tests tests/dynamics_v2_tests.cpp)
+target_link_libraries(planet_dynamics_v2_tests PRIVATE planet_core)
+if(MSVC)
+    target_compile_options(planet_dynamics_v2_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(planet_dynamics_v2_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME planet_dynamics_v2_tests COMMAND planet_dynamics_v2_tests)
+add_executable(planet_render_v2_tests tests/render_v2_tests.cpp)
+target_link_libraries(planet_render_v2_tests PRIVATE planet_core)
+if(MSVC)
+    target_compile_options(planet_render_v2_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(planet_render_v2_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME planet_render_v2_tests COMMAND planet_render_v2_tests)
 add_test(NAME planet_experiment_cli_smoke
     COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:planet_sandbox>
             -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/experiment_cli_smoke.cmake)
@@ -200,7 +227,7 @@ if(PLANET_BUILD_DESKTOP)
     target_link_libraries(imgui PUBLIC glfw)
 
     add_library(planet_studio_support STATIC
-        src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
+        src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_celestial.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
         src/project_history.cpp src/project_recovery.cpp src/studio_document.cpp)
     target_link_libraries(planet_studio_support PUBLIC planet_core imgui Threads::Threads)
     add_executable(planet_runtime_probe src/runtime_probe_main.cpp)
@@ -234,6 +261,14 @@ if(PLANET_BUILD_DESKTOP)
         target_compile_options(planet_studio_orbit_tests PRIVATE -UNDEBUG)
     endif()
     add_test(NAME planet_studio_orbit_tests COMMAND planet_studio_orbit_tests)
+    add_executable(planet_studio_v2_tests tests/studio_v2_tests.cpp)
+    target_link_libraries(planet_studio_v2_tests PRIVATE planet_studio_support)
+    if(MSVC)
+        target_compile_options(planet_studio_v2_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(planet_studio_v2_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME planet_studio_v2_tests COMMAND planet_studio_v2_tests)
     target_link_libraries(planet_studio_tests PRIVATE planet_studio_support)
     if(MSVC)
         target_compile_options(planet_studio_tests PRIVATE /UNDEBUG)

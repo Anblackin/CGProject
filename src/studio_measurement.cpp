@@ -1,5 +1,6 @@
 #include "planet_sandbox/studio_ui.h"
 #include "planet_sandbox/studio_render_pipeline.h"
+#include "planet_sandbox/viewing_history.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -18,15 +19,15 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
         key.append(reinterpret_cast<const char*>(&value), sizeof(value));
     };
     auto text = [&](const std::string& value) { add(value.size()); key.append(value); };
-    auto point = [&](Vec2 p) { add(p.x); add(p.y); };
+    auto point = [&](auto p) { add(p.x); add(p.y); add(p.z); };
     add(state.session.project_revision()); add(state.scene_generation); add(state.session.mode());
     add(state.demos.active()); add(state.selected); add(state.design_view);
     add(state.compare_baseline); add(state.compare_modes);
     add(input.project.view_extent); add(input.project.display_scale);
     const auto& config = input.config;
     add(config.width); add(config.height);
-    add(config.filter_shading); add(config.preview_mesh); add(config.workers);
-    add(config.camera.yaw); add(config.camera.pitch); add(config.camera.zoom);
+    add(config.filter_shading); add(config.preview_mesh); add(config.workers);add(config.true_scale);add(config.eclipses);add(config.tone_mapping);add(config.photographic);add(config.celestial_sky);add(config.exposure_ev);add(config.bloom);add(config.near_clip);add(config.temporal_view);
+    add(config.camera.yaw); add(config.camera.pitch); add(config.camera.roll); add(config.camera.zoom);
     point(config.camera.target);
     add(state.compare_modes ? state.compare_left : config.sampling);
     add(state.compare_modes ? state.compare_right : config.sampling);
@@ -107,7 +108,7 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     add(state.render.sampling); add(state.compare_left); add(state.compare_right);
     add(input.config.width); add(input.config.height);
     add(input.project.view_extent); add(input.project.display_scale); add(input.project.solar_system);
-    add(state.show_reference_orbit);
+    add(state.show_reference_orbit);add(input.config.true_scale);add(input.config.eclipses);add(input.config.tone_mapping);add(input.config.photographic);add(input.config.celestial_sky);add(input.config.exposure_ev);add(input.config.bloom);add(input.config.near_clip);
     for (const auto& body : input.project.bodies) {
         add(body.id.size()); key.append(body.id); add(body.kind); add(body.display_radius);
     }
@@ -159,6 +160,7 @@ struct StudioRenderPipeline::Impl {
     double changed_at = -1.0;
     std::uint64_t submitted = 0;
     std::uint64_t published = 0;
+    std::uint64_t history_revision=0;
     bool in_flight = false;
     double preview_scale = .5;
 
@@ -218,6 +220,13 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
                     completed->request.measurement_key == full_key) {
                     record_measurement(state.measurement, *completed->frame);
                 }
+                if(!analysis && cache.frame && cache.displayed_input && cache.context_key==context &&
+                   state.session.project_revision()==pipeline.history_revision) {
+                    accumulate_viewing_history(*completed->frame,completed->request.input.config,completed->request.input.project.view_extent,
+                        *cache.frame,cache.displayed_input->config,cache.displayed_input->project.view_extent,
+                        completed->request.input.snapshot.time,cache.displayed_input->snapshot.time);
+                }
+                pipeline.history_revision=state.session.project_revision();
                 cache.frame = std::move(completed->frame);
                 cache.displayed_input = std::move(completed->request.input);
                 cache.context_key = context;
@@ -297,13 +306,13 @@ bool studio_frame_can_interact(const StudioState& state) {
         const auto& desired_body = desired_snapshot.bodies[i];
         if (shown_body.id != desired_body.id || shown_body.radius != desired_body.radius ||
             shown_body.position.x != desired_body.position.x ||
-            shown_body.position.y != desired_body.position.y) return false;
+            shown_body.position.y != desired_body.position.y || shown_body.position.z!=desired_body.position.z) return false;
     }
     const auto& shown = cache.displayed_input->config.camera;
     const auto& desired = current.config.camera;
-    return shown.yaw == desired.yaw && shown.pitch == desired.pitch &&
+    return shown.yaw == desired.yaw && shown.pitch == desired.pitch && shown.roll==desired.roll &&
            shown.zoom == desired.zoom && shown.target.x == desired.target.x &&
-           shown.target.y == desired.target.y;
+           shown.target.y == desired.target.y && shown.target.z==desired.target.z;
 }
 
 } // namespace planet_sandbox

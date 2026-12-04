@@ -17,6 +17,15 @@ void edited(StudioState& state) {
     state.last_document_edit = state.document_clock;
 }
 
+void reset_unit_view(StudioState& s) {
+    const bool physical=s.session.project().units==SimulationUnits::Astronomical;
+    s.local_extent=0;s.follow_selected=false;s.design_view=false;s.camera_transition.reset();
+    s.render.camera={};if(s.session.project().solar_system)s.render.camera.zoom=.55;
+    s.render.true_scale=s.render.eclipses=s.render.celestial_sky=s.render.tone_mapping=physical;
+    s.render.photographic=false;s.render.exposure_ev=0;s.render.bloom=0;s.render.temporal_view=false;
+    s.pending_delta={};s.velocity_drag.reset();s.prediction.reset();s.prediction_key.clear();
+}
+
 void sync_name(StudioState& state, const std::string& body_id = {}) {
     const auto& bodies = state.session.project().bodies;
     auto found = std::find_if(bodies.begin(), bodies.end(),
@@ -68,7 +77,10 @@ bool travel_history(StudioState& state, bool redo) {
         auto next = state.history;
         auto edit = redo ? next.redo() : next.undo();
         if (!edit) return false;
+        const auto units=state.session.project().units;
+        const bool flexible=state.session.project().flexible_catalog;
         state.session.replace_project(std::move(edit->project));
+        if(units!=state.session.project().units||flexible!=state.session.project().flexible_catalog)reset_unit_view(state);
         state.history = std::move(next);
         state.sculpt_stroke.end();
         state.sculpt_history.clear();
@@ -179,6 +191,10 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         state.camera_transition.reset();
         state.design_view = state.compare_baseline = false;
         state.render.camera = {};
+        state.local_extent=0;state.follow_selected=false;state.pending_delta={};state.prediction.reset();
+        const bool physical=state.session.project().units==SimulationUnits::Astronomical;
+        state.render.true_scale=state.render.eclipses=state.render.celestial_sky=state.render.tone_mapping=physical;
+        state.render.exposure_ev=0;state.render.photographic=false;state.render.bloom=0;state.render.temporal_view=false;
         if (state.session.project().solar_system) state.render.camera.zoom = 0.55;
         state.sculpt_history.clear();
         state.sculpt_stroke.end();
@@ -251,7 +267,9 @@ bool restore_studio_draft(StudioState& state) {
     auto history=state.history;
     if(state.source_unavailable)history.invalidate_saved();
     history.record(candidate.project(),"Restore draft");history.finish();
+    const bool changed_units=state.session.project().units!=candidate.project().units || state.session.project().flexible_catalog!=candidate.project().flexible_catalog;
     state.session=std::move(candidate);state.history=std::move(history);
+    if(changed_units)reset_unit_view(state);
     edited(state);sync_name(state);
     state.checkpoint_document = state.protected_document = document;
     state.recovery_offer.reset();

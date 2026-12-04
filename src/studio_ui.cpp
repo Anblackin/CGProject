@@ -2,6 +2,7 @@
 #include "planet_sandbox/studio_render_pipeline.h"
 #include "planet_sandbox/solar_system.h"
 #include "planet_sandbox/planet_visual.h"
+#include "planet_sandbox/celestial_dynamics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -51,11 +52,12 @@ RenderCamera interpolate_camera(const RenderCamera& from, const RenderCamera& to
     RenderCamera camera;
     camera.yaw = from.yaw + std::remainder(to.yaw - from.yaw, 2.0 * pi) * t;
     camera.pitch = from.pitch + (to.pitch - from.pitch) * t;
+    camera.roll=from.roll+(to.roll-from.roll)*t;
     camera.target = {from.target.x + (to.target.x - from.target.x) * t,
-                     from.target.y + (to.target.y - from.target.y) * t};
+                     from.target.y + (to.target.y - from.target.y) * t,from.target.z+(to.target.z-from.target.z)*t};
     camera.zoom = std::exp(std::log(from.zoom) +
                            (std::log(to.zoom) - std::log(from.zoom)) * t);
-    if (anchor) {
+    if (anchor && from.target.z==0 && to.target.z==0) {
         const double start_x = (anchor->x - from.target.x) / from.zoom;
         const double start_y = (anchor->y - from.target.y) / from.zoom;
         const double end_x = (anchor->x - to.target.x) / to.zoom;
@@ -614,10 +616,15 @@ void edit_motion(StudioState& state) {
     double x = current.position.x, y = current.position.y;
     if (ImGui::InputDouble("X##position", &x, 0.1, 1.0, "%.3f")) update([&](BodySpec& b) { b.position.x = x; });
     if (ImGui::InputDouble("Y##position", &y, 0.1, 1.0, "%.3f")) update([&](BodySpec& b) { b.position.y = y; });
+    double z=current.position.z;
+    if(ImGui::InputDouble("Z##position",&z,.0001,.01,"%.7f"))update([&](BodySpec& b){b.position.z=z;});
     ImGui::SeparatorText("Initial velocity");
     double vx = current.velocity.x, vy = current.velocity.y;
     if (ImGui::InputDouble("X##velocity", &vx, 0.1, 1.0, "%.3f")) update([&](BodySpec& b) { b.velocity.x = vx; });
     if (ImGui::InputDouble("Y##velocity", &vy, 0.1, 1.0, "%.3f")) update([&](BodySpec& b) { b.velocity.y = vy; });
+    double vz=current.velocity.z;
+    if(ImGui::InputDouble("Z##velocity",&vz,.0001,.01,"%.7f"))update([&](BodySpec& b){b.velocity.z=vz;});
+    draw_studio_orbital_editor(state);
 }
 
 void draw_sidebar(StudioState& state, float width) {
@@ -709,7 +716,7 @@ void draw_sidebar(StudioState& state, float width) {
         replace_project(state, std::move(next));
     }
     ImGui::EndDisabled();
-    if (state.session.project().solar_system) {
+    if (state.session.project().solar_system && !state.session.project().flexible_catalog) {
         ImGui::Spacing();
         ImGui::SeparatorText("Demo presets");
         ImGui::BeginDisabled(state.session.mode() != SessionMode::Design);
@@ -743,6 +750,7 @@ void draw_sidebar(StudioState& state, float width) {
     int workers=state.render.workers;
     if(ImGui::SliderInt("CPU workers",&workers,0,16,workers==0?"Auto":"%d"))state.render.workers=workers;
     ImGui::SetItemTooltip("Auto selects a bounded worker count; 1 keeps the serial reference renderer.");
+    draw_studio_celestial_controls(state);
     ImGui::EndDisabled();
     ImGui::EndChild();
 }
@@ -760,6 +768,7 @@ void draw_initial_motion(const BodySpec& body) {
     ImGui::Text("Collision radius: %.8g", body.radius);
     ImGui::Text("Position: %.3f, %.3f", body.position.x, body.position.y);
     ImGui::Text("Velocity: %.3f, %.3f", body.velocity.x, body.velocity.y);
+    ImGui::Text("Z / Vz: %.7f / %.7f",body.position.z,body.velocity.z);
     ImGui::TextDisabled("Values use simulation units.");
 }
 
@@ -773,13 +782,17 @@ void draw_simulation_inspector(StudioState& state) {
     const auto live = std::find_if(snapshot.bodies.begin(), snapshot.bodies.end(),
                                   [&](const auto& body) { return body.id == selected.id; });
     if (live != snapshot.bodies.end()) {
-        ImGui::Text("Position: %.3f, %.3f", live->position.x, live->position.y);
-        ImGui::Text("Speed: %.4f", std::hypot(live->velocity.x, live->velocity.y));
+        ImGui::Text("Position: %.6f, %.6f, %.6f", live->position.x, live->position.y,live->position.z);
+        ImGui::Text("Speed: %.4f", std::hypot(live->velocity.x, live->velocity.y,live->velocity.z));
+        if(project.units==SimulationUnits::Astronomical) {
+            ImGui::Text("Speed: %.3f km/s",velocity_in_km_s(project,std::hypot(live->velocity.x,live->velocity.y,live->velocity.z)));
+            ImGui::Text("Julian day: %.5f",project.epoch_jd+snapshot.time);
+        }
         const auto sun = std::find_if(snapshot.bodies.begin(), snapshot.bodies.end(),
                                       [](const auto& body) { return body.id == "sun"; });
         if (sun != snapshot.bodies.end() && sun != live) {
             ImGui::Text("Distance to Sun: %.4f", std::hypot(live->position.x - sun->position.x,
-                                                           live->position.y - sun->position.y));
+                                                           live->position.y - sun->position.y,live->position.z-sun->position.z));
         }
     } else {
         const auto impact = std::find_if(snapshot.events.rbegin(), snapshot.events.rend(),
@@ -793,11 +806,11 @@ void draw_simulation_inspector(StudioState& state) {
         ImGui::TextWrapped("Select an active planet to follow it. Return to Design to edit the original.");
     }
     ImGui::PushStyleColor(ImGuiCol_Text, {0.60f, 0.65f, 0.70f, 1.0f});
-    ImGui::TextWrapped("Simulation units. Display sizes are enlarged.");
+    ImGui::TextWrapped(project.units==SimulationUnits::Astronomical?"Positions AU; velocities AU/day. Physical sizes available.":"Simulation units. Display sizes are enlarged.");
     ImGui::PopStyleColor();
     if (collision_demo) {
         ImGui::TextWrapped("Temporary Earth and Mars demo. Your DIY project is preserved.");
-    } else if (project.solar_system || project.experiment) {
+    } else if ((project.solar_system || project.experiment) && state.session.reference_snapshot()) {
         ImGui::Spacing();
         ImGui::Checkbox("Reference orbit", &state.show_reference_orbit);
         ImGui::SetItemTooltip("Compare this planet's path with the original solar-system catalog at the same time.");
@@ -1044,7 +1057,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         reset_studio_view(state);
     }
     ImGui::SameLine();
-    if (state.session.project().solar_system && state.session.mode() == SessionMode::Design &&
+    if (state.session.project().solar_system && state.session.project().bodies[state.selected].kind!=BodyKind::Custom && state.session.mode() == SessionMode::Design &&
         state.demos.active() != DemoPreset::Collision) {
         const bool leaving = state.design_view || state.demos.active() != DemoPreset::None;
         if (ImGui::Button(leaving ? "Back to system" : "Design selected")) {
@@ -1175,7 +1188,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             const double minimum_zoom = state.design_view && state.session.project().solar_system
                 ? 0.4 : 0.08;
             state.render.camera.zoom = std::clamp(
-                state.render.camera.zoom * std::pow(0.88, wheel), minimum_zoom, 3.0);
+                state.render.camera.zoom * std::pow(0.88, wheel), state.local_extent>0?.015:minimum_zoom, 3.0);
             }
         }
     }
@@ -1396,6 +1409,7 @@ StudioState::StudioState(Project project, const std::string& project_path)
       document_path(std::filesystem::u8path(project_path)) {
     std::snprintf(path.data(), path.size(), "%s", project_path.c_str());
     if (session.project().solar_system) render.camera.zoom = 0.55;
+    if(session.project().units==SimulationUnits::Astronomical)render.true_scale=render.eclipses=render.celestial_sky=render.tone_mapping=true;
     select_body(*this, session.project().bodies.size() > 1 ? 1 : 0);
 }
 
@@ -1403,6 +1417,9 @@ void begin_studio_design_focus(StudioState& state, int body_index) {
     if (!state.session.project().solar_system || state.session.mode() != SessionMode::Design ||
         state.demos.active() == DemoPreset::Collision) return;
     if (body_index < 0 || body_index >= static_cast<int>(state.session.project().bodies.size())) return;
+    if(state.session.project().bodies[body_index].kind==BodyKind::Custom) {
+        select_body(state,body_index);state.design_view=false;focus_studio_selected(state);return;
+    }
     const bool transferring = state.design_view && state.selected != body_index;
     const Vec2 departing = state.session.project().bodies[state.selected].position;
     const RenderCamera from = world_camera(state);
@@ -1436,7 +1453,9 @@ void begin_studio_design_focus(StudioState& state, int body_index) {
 }
 
 void select_studio_body(StudioState& state, int body_index) {
+    if(body_index<0||body_index>=int(state.session.project().bodies.size()))return;
     if (state.session.mode() == SessionMode::Design && state.session.project().solar_system &&
+        state.session.project().bodies[body_index].kind!=BodyKind::Custom &&
         state.demos.active() != DemoPreset::Collision) {
         // Reselecting the open closeup must not restart its camera flight or
         // discard the current pixel analysis. Explicit Reset view still works.
@@ -1496,6 +1515,9 @@ void begin_studio_simulation(StudioState& state) {
     state.design_view = false;
     state.compare_baseline = false;
     state.timeline_horizon = 80.0;
+    if(state.local_extent>0) {
+        state.follow_selected=true;state.render.camera=from;state.session.set_playing(true);return;
+    }
     start_camera_transition(state, from, overview_camera(state),
                             StudioCameraDestination::Simulation, {}, true, anchor);
 }
@@ -1519,13 +1541,17 @@ void focus_studio_selected(StudioState& state) {
     const SceneSnapshot snapshot = state.demos.snapshot(state.session.snapshot());
     const auto found = std::find_if(snapshot.bodies.begin(), snapshot.bodies.end(),
                                     [&](const BodyState& body) { return body.id == selected.id; });
-    const Vec2 position = found == snapshot.bodies.end() ? selected.position : found->position;
+    const WorldVec3 position = found == snapshot.bodies.end() ? selected.position : found->position;
     const double radius = found == snapshot.bodies.end() ? selected.radius : found->radius;
-    const double visible_radius = project.solar_system ? selected.display_radius : radius;
+    const double visible_radius = visible_body_radius(project,selected,radius,state.render.true_scale);
+    if(project.units==SimulationUnits::Astronomical) {
+        state.local_extent=visible_radius*2;state.follow_selected=state.session.mode()==SessionMode::Simulate;
+        state.render.camera.target=position;state.render.camera.zoom=1;state.render.camera.yaw=-1.5707963267948966;state.render.camera.roll=-1.5707963267948966;return;
+    }
     const RenderCamera from = world_camera(state);
     RenderCamera to = from;
     to.target = position;
-    to.zoom = std::clamp(visible_radius * project.display_scale /
+    to.zoom = std::clamp(visible_radius /
                              (project.view_extent * 0.55), 0.08, 1.0);
     const bool resume = state.session.mode() == SessionMode::Simulate && state.session.playing();
     if (resume) state.session.set_playing(false);
@@ -1631,15 +1657,21 @@ void advance_studio(StudioState& state, double real_seconds) {
         }
         return;
     }
-    if (state.compare_modes) return;
-    if (state.demos.active() == DemoPreset::Collision) {
-        state.demos.advance(real_seconds, state.session.speed());
-    } else {
-        state.session.advance(real_seconds);
-        if (state.session.mode() == SessionMode::Simulate) {
-            state.timeline_horizon = std::max(state.timeline_horizon,
-                                               std::ceil(state.session.snapshot().time));
+    if (!state.compare_modes) {
+        if (state.demos.active() == DemoPreset::Collision) {
+            state.demos.advance(real_seconds, state.session.speed());
+        } else {
+            state.session.advance(real_seconds);
+            if (state.session.mode() == SessionMode::Simulate) {
+                state.timeline_horizon = std::max(state.timeline_horizon,
+                                                   std::ceil(state.session.snapshot().time));
+            }
         }
+    }
+    if(state.follow_selected && state.session.mode()==SessionMode::Simulate) {
+        const auto snapshot=state.session.snapshot();const auto& id=state.session.project().bodies[state.selected].id;
+        const auto found=std::find_if(snapshot.bodies.begin(),snapshot.bodies.end(),[&](const auto& b){return b.id==id;});
+        if(found!=snapshot.bodies.end())state.render.camera.target=found->position;
     }
 }
 
@@ -1660,6 +1692,11 @@ void seek_studio_time(StudioState& state, double time) {
 StudioRenderInput make_studio_render_input(const StudioState& state) {
     StudioRenderInput result{state.demos.project(state.session.project()),
                              state.demos.snapshot(state.session.snapshot()), state.render};
+    if(state.local_extent>0 && !state.design_view)result.project.view_extent=state.local_extent;
+    if(result.project.units==SimulationUnits::Astronomical)result.config.near_clip=std::max(1e-12,result.project.view_extent*result.config.camera.zoom*.0001);
+    if(state.compare_modes||state.inspect_pixel||state.pixel_tab_active) {
+        result.config.temporal_view=false;result.config.bloom=0;
+    }
     if (state.show_reference_orbit && state.session.mode() == SessionMode::Simulate &&
         (state.session.project().solar_system || state.session.project().experiment)) {
         const std::string& id = state.session.project().bodies[state.selected].id;
@@ -1685,9 +1722,10 @@ StudioRenderInput make_studio_render_input(const StudioState& state) {
         result.snapshot.events.clear();
         const double framing = selected.kind == BodyKind::Saturn ? 2.0 :
                                selected.kind == BodyKind::Uranus ? 1.4 : 0.95;
-        result.project.view_extent = selected.display_radius * result.project.display_scale * framing;
+        result.project.view_extent = visible_body_radius(result.project,selected,selected.radius,result.config.true_scale)*framing;
         result.config.camera.target = {};
     }
+    if(result.project.units==SimulationUnits::Astronomical)result.config.near_clip=std::max(1e-12,result.project.view_extent*result.config.camera.zoom*.0001);
     if (state.compare_modes) {
         result.config.width = std::max(1, result.config.width / 2);
         result.config.camera.zoom *= 2.0;

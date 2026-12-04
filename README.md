@@ -6,6 +6,8 @@
 
 第一版运行模式新增 CPU 分块并行、慢帧时间补偿，以及暂停时的速度箭头、预测轨迹、干预分支和保存回放。操作和测量入口见 [第一版运行模式](docs/SIMULATION_V1.md)。
 
+第二版增加三维轨道和天文单位、月球与木星卫星、日食/卫星投影、曝光与方向星空。旧教学场景继续可用，操作与模型边界见 [第二版运行模式](docs/SIMULATION_V2.md)。
+
 当前实现包含三项反馈及后续修复：
 
 1. **真实像素过程记录。** 在 `Pixel → Details → Processing history` 中查看实际覆盖、深度测试、着色位置、透明混合和写入。各级手动展开，收起父层或更换目标时重置下级。
@@ -41,7 +43,7 @@ cmake --build build --config Release --parallel 6
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-桌面配置注册 16 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出，以及并行一致性、时间推进、实验回放/导出和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
+桌面配置注册 20 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出，以及并行一致性、时间推进、实验回放/导出、三维轨道与食现象、HDR 与观看历史和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
 
 构建完成后启动桌面端：
 
@@ -61,7 +63,7 @@ cmake --build build-headless --config Release --parallel 6
 ctest --test-dir build-headless -C Release --output-on-failure
 ```
 
-此配置注册 12 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
+此配置注册 15 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
 
 ## 命令行导出与离线采样对比
 

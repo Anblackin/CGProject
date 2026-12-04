@@ -204,6 +204,21 @@ double sample_texture_alpha(const Texture& texture, double u, double v, double l
     const double a=at(low);return high==low?a:a+(at(high)-a)*(lod-low);
 }
 
+std::array<double,4> sample_texture_anisotropic(const Texture& texture,double u,double v,Vec2 dx,Vec2 dy) {
+    const double a=std::hypot(dx.x*texture.width,dx.y*texture.height),b=std::hypot(dy.x*texture.width,dy.y*texture.height);
+    const Vec2 major=a>=b?dx:dy;
+    const double high=std::max(a,b),low=std::max(1.0,std::min(a,b));
+    const int taps=std::clamp(int(std::ceil(high/low)),1,4);
+    const double lod=std::log2(std::max(low,high/taps));
+    std::array<double,4> result{};
+    for(int i=0;i<taps;++i) {
+        const double t=(i+.5)/taps-.5;
+        const auto sample=sample_texture_filtered(texture,u+major.x*t,v+major.y*t,lod);
+        for(int c=0;c<4;++c)result[c]+=sample[c]/taps;
+    }
+    return result;
+}
+
 std::string solar_asset_path(BodyKind kind, AssetLayer layer) {
     std::string name;
     switch (layer) {

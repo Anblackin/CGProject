@@ -167,7 +167,9 @@ struct StudioState {
     };
     std::optional<StormDrag> storm_drag;
     bool velocity_tool=false;
-    Vec2 pending_delta;
+    bool follow_selected=false;
+    double local_extent=0;
+    WorldVec3 pending_delta;
     double prediction_horizon=8;
     std::optional<OrbitPrediction> prediction;
     std::future<OrbitPrediction> prediction_job;
@@ -177,7 +179,8 @@ struct StudioState {
         int body=-1;
         std::uint64_t generation=0;
         double time=0,scale=1;
-        Vec2 position,velocity;
+        WorldVec3 position,velocity;
+        WorldVec3 tip;
         RenderCamera camera;
     };
     std::optional<VelocityDrag> velocity_drag;
@@ -213,8 +216,8 @@ bool move_studio_storm_drag(StudioState& state, const StudioRenderInput& display
                              const RenderFrame& frame, int x, int y);
 void finish_studio_storm_drag(StudioState& state);
 struct StudioVelocityHandle {Vec2 origin,tip;double scale=1;};
-std::optional<Vec2> studio_orbit_project(const StudioRenderInput& input,const RenderFrame& frame,Vec2 world);
-std::optional<Vec2> studio_orbit_world(const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel);
+std::optional<Vec2> studio_orbit_project(const StudioRenderInput& input,const RenderFrame& frame,WorldVec3 world);
+std::optional<WorldVec3> studio_orbit_world(const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel);
 std::optional<StudioVelocityHandle> studio_velocity_handle(const StudioState& state,const StudioRenderInput& input,const RenderFrame& frame);
 bool begin_studio_velocity_drag(StudioState& state,const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel);
 bool move_studio_velocity_drag(StudioState& state,const StudioRenderInput& input,const RenderFrame& frame,Vec2 pixel);
@@ -222,6 +225,9 @@ void finish_studio_velocity_drag(StudioState& state,bool commit);
 bool commit_studio_impulse(StudioState& state);
 void update_studio_prediction(StudioState& state);
 void draw_studio_orbit_controls(StudioState& state);
+bool apply_studio_celestial_preset(StudioState& state,int preset);
+void draw_studio_celestial_controls(StudioState& state);
+void draw_studio_orbital_editor(StudioState& state);
 
 StudioWorkflow studio_workflow(const StudioState& state);
 std::vector<StudioBodyMarker> studio_body_markers(const RenderFrame& frame, int body_count);

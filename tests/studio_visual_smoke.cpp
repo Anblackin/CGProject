@@ -11,7 +11,7 @@
 #include <thread>
 using namespace planet_sandbox;
 int main(int argc,char** argv) {
-    if(argc!=2){std::cerr<<"Usage: planet_studio_visual_smoke OUTPUT.png\n";return 1;}
+    if(argc<2||argc>3){std::cerr<<"Usage: planet_studio_visual_smoke OUTPUT.png [eclipse|jupiter|moon]\n";return 1;}
     if(!glfwInit()){std::cerr<<"GLFW initialization failed\n";return 1;}
     glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,0);
@@ -24,6 +24,11 @@ int main(int argc,char** argv) {
     s.render.width=640;s.render.height=480;s.render.sampling=SamplingMode::MSAA4;
     s.render.camera.target=s.session.snapshot().bodies[3].position;s.render.camera.zoom=.15;
     s.pending_delta={.05,.09};
+    if(argc==3) {
+        s.session.return_to_design();const std::string preset=argv[2];
+        assert(apply_studio_celestial_preset(s,preset=="jupiter"?2:preset=="moon"?1:3));
+        s.session.begin_simulation();s.session.set_playing(false);s.pending_delta={};s.velocity_tool=false;s.follow_selected=true;
+    }
     for(int i=0;i<1000&&!s.prediction;++i){update_studio_prediction(s);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
     assert(s.prediction);
     GLuint texture=0;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);

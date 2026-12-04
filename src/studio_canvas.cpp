@@ -1,5 +1,6 @@
 #include "planet_sandbox/studio_ui.h"
 #include "planet_sandbox/planet_visual.h"
+#include "planet_sandbox/celestial_dynamics.h"
 #include <algorithm>
 #include <cmath>
 
@@ -38,16 +39,22 @@ std::optional<Vec2> studio_surface_position(const StudioRenderInput& input,const
         const V t{n.x*std::cos(tilt)-n.y*std::sin(tilt),n.x*std::sin(tilt)+n.y*std::cos(tilt),n.z};
         n={t.x*std::cos(.35)+t.z*std::sin(.35),t.y,-t.x*std::sin(.35)+t.z*std::cos(.35)};
     }
+    if(spec.rotation_period!=0) {
+        auto raw=radial(uv);auto axis=rotate_body_direction(spec,input.snapshot.time,{raw.x,-raw.z,raw.y});n={axis.x,axis.y,axis.z};
+    }
     const auto& c=input.config.camera;const double yaw=c.yaw,pitch=c.pitch;
     const V view{std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch)};
-    const V right{std::cos(yaw),0,-std::sin(yaw)},up{-std::sin(yaw)*std::sin(pitch),std::cos(pitch),-std::cos(yaw)*std::sin(pitch)};
+    V right{std::cos(yaw),0,-std::sin(yaw)},up{-std::sin(yaw)*std::sin(pitch),std::cos(pitch),-std::cos(yaw)*std::sin(pitch)};
+    const auto r=right,u=up;
+    right=add(scale(r,std::cos(c.roll)),scale(u,std::sin(c.roll)));
+    up=add(scale(u,std::cos(c.roll)),scale(r,-std::sin(c.roll)));
     const double distance=input.project.view_extent*1.35/tan_half_fov*c.zoom;
     const auto project_layer=[&](double radius,bool cloud)->std::optional<std::pair<Vec2,double>> {
-      const V world=add({found->position.x-c.target.x,found->position.y-c.target.y,0},
-                        scale(n,spec.display_radius*input.project.display_scale*radius));
+      const V world=add({found->position.x-c.target.x,found->position.y-c.target.y,found->position.z-c.target.z},
+                        scale(n,visible_body_radius(input.project,spec,found->radius,input.config.true_scale)*radius));
     const V to_camera=add(scale(view,distance),scale(world,-1));
       if(dot(n,to_camera)<=0)return {};
-    const double depth=distance-dot(world,view);if(depth<.05)return {};
+    const double depth=distance-dot(world,view);if(depth<input.config.near_clip)return {};
     const double projection=frame.image.height/(2*tan_half_fov*depth);
     const Vec2 point{frame.image.width*.5+dot(world,right)*projection,frame.image.height*.5-dot(world,up)*projection};
       const auto hit=picked(frame,body,int(point.x),int(point.y));

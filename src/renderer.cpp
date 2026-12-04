@@ -5,6 +5,12 @@
 
 namespace planet_sandbox {
 
+double visible_body_radius(const Project& project,const BodySpec& spec,double collision_radius,bool true_scale) {
+    const double proportion=collision_radius/spec.radius;
+    if(true_scale)return spec.physical_radius>0?spec.physical_radius*proportion:collision_radius;
+    return (spec.display_radius>0?spec.display_radius*proportion:collision_radius)*project.display_scale;
+}
+
 Image render_preview(const Project& project, const SceneSnapshot& snapshot, int width, int height) {
     RenderConfig config;
     config.width = width;

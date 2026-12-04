@@ -32,6 +32,7 @@ void build_texture_mips(Texture& texture, bool srgb);
 std::array<double, 4> sample_texture_filtered(const Texture& texture, double u, double v,
                                               double lod, bool wrap_u = true);
 double sample_texture_alpha(const Texture& texture, double u, double v, double lod, bool wrap_u = true);
+std::array<double,4> sample_texture_anisotropic(const Texture& texture,double u,double v,Vec2 dx,Vec2 dy);
 std::string solar_asset_path(BodyKind kind, AssetLayer layer);
 const Texture& solar_texture(BodyKind kind, AssetLayer layer);
 double solar_height_sample(BodyKind kind, double u, double v);

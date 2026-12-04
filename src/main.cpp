@@ -106,6 +106,13 @@ int main(int argc, char** argv) {
                                            {"position", {body.position.x, body.position.y}},
                                            {"velocity", {body.velocity.x, body.velocity.y}}});
             }
+            for(auto& item:state["bodies"]) {
+                const auto id=item["id"].get<std::string>();
+                const auto body=std::find_if(snapshot.bodies.begin(),snapshot.bodies.end(),[&](const auto& b){return b.id==id;});
+                if(project.units==SimulationUnits::Astronomical||body->position.z!=0||body->velocity.z!=0) {
+                    item["position"].push_back(body->position.z);item["velocity"].push_back(body->velocity.z);
+                }
+            }
             for (const auto& event : snapshot.events) {
                 state["events"].push_back({{"time", event.time}, {"survivor", event.survivor},
                                             {"absorbed", event.absorbed}});

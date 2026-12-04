@@ -9,7 +9,7 @@ namespace planet_sandbox {
 
 void DemoPresets::activate(DemoPreset preset, const Project& source) {
     if (preset == DemoPreset::None) { clear(); return; }
-    if (!source.solar_system) throw std::invalid_argument("Demos require the fixed solar system");
+    if (!source.solar_system||source.flexible_catalog) throw std::invalid_argument("Demos require the fixed teaching solar system");
     validate_project(source);
     pending_time_=0;
     if (preset == DemoPreset::Collision) {
