@@ -327,6 +327,55 @@ static void test_startup_can_restore_when_source_is_invalid_or_missing() {
     std::filesystem::remove_all(dir);
 }
 
+static void test_default_startup_shows_complete_system_without_replacing_saved_scene() {
+    const auto dir=review_directory("opening");
+    const auto path=dir/"my-solar-system.json";
+    StudioState eclipse(make_solar_system_project(),path.string());
+    assert(apply_studio_celestial_preset(eclipse,3));
+    const auto saved=project_document(eclipse.session.project());
+    atomic_write_document(path,saved);
+    auto opening=make_studio_startup(path,false);
+    assert(opening.session.project().bodies.size()==9);
+    assert(opening.workspace==StudioWorkspace::Explore && !opening.design_view);
+    assert(opening.render.camera.pitch<-.5 && !opening.render.true_scale);
+    assert(project_document(open_studio_project(path,false))==saved);
+    assert(load_studio_document(opening,path,true));
+    assert(project_document(opening.session.project())==saved);
+    auto explicit_open=make_studio_startup(path,true);
+    assert(explicit_open.session.project().bodies.size()==3);
+    std::filesystem::remove_all(dir);
+}
+
+static void test_home_preserves_draft_matching_default_system() {
+    const auto dir=review_directory("home-draft");
+    const auto path=dir/"project.json";
+    StudioState eclipse(make_solar_system_project(),path.u8string());
+    assert(apply_studio_celestial_preset(eclipse,3));
+    const auto saved=project_document(eclipse.session.project());
+    const auto draft=project_document(make_solar_system_project());
+    atomic_write_document(path,saved);
+    {RecoveryWriter writer;writer.submit(path,saved,draft);writer.flush();}
+    {
+        auto opening=make_studio_startup(path,false);
+        assert(opening.recovery_offer && read_recovery(path));
+        assert(restore_studio_draft(opening) && opening.history.dirty());
+        shutdown_studio_document(opening);
+        assert(read_recovery(path));
+        assert(project_document(open_studio_project(path,false))==saved);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+static void test_startup_preserves_unicode_path() {
+    const auto dir=review_directory("unicode");
+    const auto path=dir/std::filesystem::u8path(u8"\u592a\u9633\u7cfb.json");
+    atomic_write_document(path,project_document(make_solar_system_project()));
+    auto state=make_studio_startup(path,true);
+    assert(state.document_path==document_identity(path));
+    assert(std::filesystem::u8path(state.path.data())==path);
+    std::filesystem::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         const std::string test = argv[1];
@@ -337,6 +386,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     test_switch_preserves_corrupt_outgoing_draft();
+    test_default_startup_shows_complete_system_without_replacing_saved_scene();
+    test_home_preserves_draft_matching_default_system();
+    test_startup_preserves_unicode_path();
     test_undo_restoration_clears_rejected_draft();
     test_recovery_retries_after_temporary_directory_failure();
     test_startup_can_restore_when_source_is_invalid_or_missing();

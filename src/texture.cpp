@@ -323,6 +323,15 @@ std::string solar_asset_path(BodyKind kind, AssetLayer layer) {
     return std::string(PLANET_ASSET_DIR) + "/" + name;
 }
 
+const Texture& lunar_texture() {
+    static const Texture texture=[] {
+        auto map=load_texture(std::string(PLANET_ASSET_DIR)+"/moon.jpg");
+        build_texture_mips(map,true);
+        return map;
+    }();
+    return texture;
+}
+
 const Texture& solar_texture(BodyKind kind, AssetLayer layer) {
     static std::mutex mutex;
     static std::map<std::pair<BodyKind, AssetLayer>, Texture> cache;

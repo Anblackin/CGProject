@@ -15,6 +15,7 @@ The following files come from [Solar System Scope's texture collection](https://
 | `earth.jpg` | `2k_earth_daymap.jpg` | Earth land, ocean and ice |
 | `earth_clouds.jpg` | `2k_earth_clouds.jpg` | Independent cloud overlay |
 | `mars.jpg` | `2k_mars.jpg` | Mars color/albedo baseline |
+| `moon.jpg` | `2k_moon.jpg` | Lunar maria and cratered highlands; color map only, not measured elevation |
 | `jupiter.jpg` | `2k_jupiter.jpg` | Jupiter visible clouds |
 | `saturn.jpg` | `2k_saturn.jpg` | Saturn visible clouds |
 | `saturn_ring_alpha.png` | `2k_saturn_ring_alpha.png` | Radial ring color and alpha, including gaps |

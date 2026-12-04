@@ -258,6 +258,17 @@ struct StudioState {
         int pixel_y = -1;
     };
     std::optional<SavedView> saved_view;
+    struct SceneSession {
+        SandboxSession session;
+        RenderConfig render;
+        int selected=0;
+        std::optional<Project> theoretical_project;
+        double local_extent=0;
+        bool follow_selected=false;
+        std::string simulation_follow_id;
+        StudioOverview overview=StudioOverview::FullSystem;
+    };
+    std::optional<SceneSession> experiment_system, suspended_experiment;
 };
 
 // A crop in panel-local coordinates; it never crosses a comparison divider.
@@ -275,6 +286,8 @@ void request_studio_difference(StudioState& state);
 void select_studio_pixel(StudioState& state, int x, int y);
 void draw_pixel_process(StudioState& state, const PixelTrace& trace);
 bool start_studio_mission(StudioState& state,const std::string& id,bool example_solution=false);
+bool leave_studio_mission(StudioState& state);
+bool resume_studio_mission(StudioState& state);
 void configure_studio_mission_view(StudioState& state);
 bool set_studio_integrator(StudioState& state,IntegratorSettings settings);
 void update_studio_experiment_assessment(StudioState& state);
@@ -338,6 +351,7 @@ void cancel_studio_collision_replay(StudioState& state);
 bool apply_studio_edit(StudioState& state, Project project, const std::string& label,
                        const std::string& body_id = {}, const std::string& group = {});
 Project open_studio_project(const std::filesystem::path& path, bool create_if_missing);
+StudioState make_studio_startup(const std::filesystem::path& path, bool load_saved);
 bool undo_studio_edit(StudioState& state);
 bool redo_studio_edit(StudioState& state);
 bool save_studio_document(StudioState& state);

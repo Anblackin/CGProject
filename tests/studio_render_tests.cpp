@@ -349,7 +349,7 @@ static void test_expensive_preview_adapts_but_analysis_keeps_resolution() {
     state.render.camera.yaw += .1;
     pump_until(pipeline,state,.1,[&]{return state.frame_cache.displayed_input &&
         state.frame_cache.displayed_input->config.camera.yaw==state.render.camera.yaw;});
-    assert(state.frame_cache.displayed_input->config.width < 64);
+    assert(state.frame_cache.displayed_input->config.width <= 20);
     assert(state.frame_cache.displayed_input->config.preview_mesh);
     state.preview_interacting=false;
     pump_until(pipeline,state,1,[&]{return !state.frame_cache.preview;});
@@ -536,6 +536,31 @@ static void test_one_difference_reuses_trace() {
 
 
 int main() {
+    {
+        StudioState state(make_physical_solar_system_project(true),"flight.json");
+        state.render.width=64;state.render.height=48;
+        begin_studio_design_focus(state,3);advance_studio(state,.1);
+        RenderGate gate,next;
+        int renders=0;
+        StudioRenderPipeline pipeline([&](const StudioRenderRequest& request) {
+            if(++renders==1)gate.block();else next.block();
+            return render_scene(request.input.project,request.input.snapshot,request.input.config);
+        });
+        pipeline.update(state,make_studio_render_input(state),0);
+        gate.wait_until_entered();
+        advance_studio(state,.1);
+        gate.release();
+        pipeline.update(state,make_studio_render_input(state),.1);
+        next.wait_until_entered();
+        const auto until=std::chrono::steady_clock::now()+2s;
+        while(!state.frame_cache.displayed_input && std::chrono::steady_clock::now()<until) {
+            pipeline.update(state,make_studio_render_input(state),.1);std::this_thread::sleep_for(1ms);
+        }
+        const bool published=state.frame_cache.displayed_input.has_value();
+        next.release();
+        assert(published && "Moving 3D camera must publish completed frames");
+        assert(!studio_frame_can_interact(state));
+    }
     std::cerr<<"Adaptive previews\n";
     test_expensive_preview_adapts_but_analysis_keeps_resolution();
     std::cerr<<"Seek and analysis\n";

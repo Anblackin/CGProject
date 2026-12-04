@@ -39,7 +39,8 @@ double detail_extent(const StudioState& state, const BodySpec& body, bool normal
                            body.kind == BodyKind::Uranus ? 1.4 : 0.95;
     const double scale = normal_scene && state.protect_display_sizes
         ? std::min(state.session.project().display_scale, 1.0) : display_scale(state);
-    return body.display_radius * scale * framing;
+    return visible_body_radius(state.session.project(),body,body.radius,state.render.true_scale)
+        * (state.render.true_scale?1.0:scale/state.session.project().display_scale) * framing;
 }
 
 RenderCamera world_camera(const StudioState& state) {
@@ -778,7 +779,15 @@ void draw_featured_story(StudioState& state,const char* id,const char* title,con
         draw->AddRectFilled({center.x+11,center.y-5},{center.x+31,center.y+6},IM_COL32(47,74,102,255));
     }
     if(!clicked)return;
-    if(illustration==0)activate_studio_preset(state,DemoPreset::EarthTerrain);
+    if(illustration==0) {
+        if(!state.session.project().flexible_catalog)activate_studio_preset(state,DemoPreset::EarthTerrain);
+        else {
+            const auto& bodies=state.session.project().bodies;
+            const auto earth=std::find_if(bodies.begin(),bodies.end(),[](const auto& body){return body.id=="earth";});
+            if(earth!=bodies.end())begin_studio_design_focus(state,int(earth-bodies.begin()));
+            else state.notice="Earth is not present in this scene. Choose a body from Bodies.";
+        }
+    }
     else if(illustration==1)apply_studio_celestial_preset(state,3);
     else {select_studio_workspace(state,StudioWorkspace::Experiment);start_studio_mission(state,"orbit-change");}
 }
@@ -1308,10 +1317,15 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         if (ImGui::Button(simulation ? "Follow selected" : "Focus selected")) focus_studio_selected(state);
         if (!present) ImGui::SetItemTooltip("Select a planet that is active in this snapshot.");
         ImGui::EndDisabled();
-        if (!state.simulation_follow_id.empty()) {
+        if (!state.simulation_follow_id.empty() || state.local_extent>0 ||
+            !state.session.project().mission_id.empty()) {
             continue_row(button_width("Back to system"));
             if (ImGui::Button("Back to system")) return_studio_overview(state);
         }
+    }
+    if(state.suspended_experiment && state.session.project().mission_id.empty()) {
+        continue_row(button_width("Resume experiment"));
+        if(ImGui::Button("Resume experiment"))resume_studio_mission(state);
     }
     if(state.workspace==StudioWorkspace::Explore && !state.design_view &&
        effective_studio_workspace(state)!=StudioWorkspace::Analyze) {
@@ -1489,6 +1503,8 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
             } else {
             double minimum_zoom = state.design_view && state.session.project().solar_system
                 ? 0.4 : 0.08;
+            if (!state.design_view && state.session.project().units==SimulationUnits::Astronomical)
+                minimum_zoom=1e-9;
             double maximum_zoom = 3.0;
             if (inner_overview(state) && !state.design_view && state.simulation_follow_id.empty()) {
                 const double zoom = overview_camera(state).zoom;
@@ -1931,6 +1947,7 @@ void select_studio_scene_body(StudioState& state, int body_index) {
 }
 
 void return_studio_overview(StudioState& state) {
+    if(!state.session.project().mission_id.empty()) {leave_studio_mission(state);return;}
     state.compare_design=false;
     cancel_studio_collision_replay(state);
     if (state.session.mode() == SessionMode::Simulate) {
@@ -1957,6 +1974,11 @@ void return_studio_overview(StudioState& state) {
 
 void select_studio_overview(StudioState& state, StudioOverview overview) {
     if (!state.session.project().solar_system || state.demos.active() != DemoPreset::None || state.camera_transition) return;
+    if (!state.session.project().mission_id.empty()) {
+        if (!leave_studio_mission(state)) return;
+        select_studio_overview(state, overview);
+        return;
+    }
     const bool already_open = state.overview == overview && !state.design_view &&
         !state.collision_replay && state.simulation_follow_id.empty();
     if (already_open) return;

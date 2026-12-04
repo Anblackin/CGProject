@@ -44,6 +44,7 @@ double sample_texture_channel(const Texture& texture,double u,double v,int chann
 double sample_texture_rgb_mean(const Texture& texture,double u,double v,bool wrap_u=true);
 std::string solar_asset_path(BodyKind kind, AssetLayer layer);
 const Texture& solar_texture(BodyKind kind, AssetLayer layer);
+const Texture& lunar_texture();
 double solar_height_sample(BodyKind kind, double u, double v);
 double solar_venus_radar_height_sample(double u, double v);
 double solar_relief_multiplier(BodyKind kind, double height, double v, double relief);

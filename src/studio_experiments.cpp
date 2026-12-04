@@ -41,12 +41,60 @@ bool start_studio_mission(StudioState& s,const std::string& id,bool example_solu
         auto p=make_experiment_mission(id);
         if(example_solution)p.experiment=ExperimentRun{1,0,mission_example_solution(id)};
         SandboxSession candidate(p);
+        if(s.session.project().mission_id.empty()) {
+            s.experiment_system=StudioState::SceneSession{std::move(s.session),s.render,s.selected,s.theoretical_project};
+        }
+        s.suspended_experiment.reset();
         s.history.finish();s.history.record(p,"Start experiment task","probe");s.history.finish();
         s.session=std::move(candidate);s.document_revision=s.session.project_revision();s.last_document_edit=s.document_clock;
         configure_studio_mission_view(s);
         s.notice=example_solution?"Example burn loaded. Play or seek to the end of the task to inspect the result.":"Task ready. Pause, aim the probe velocity and coast under gravity.";
         return true;
     }catch(const std::exception& e){s.notice=e.what();return false;}
+}
+bool leave_studio_mission(StudioState& s) {
+    if(s.session.project().mission_id.empty() || s.camera_transition)return false;
+    s.session.set_playing(false);
+    s.session.checkpoint_experiment();
+    s.suspended_experiment=StudioState::SceneSession{std::move(s.session),s.render,s.selected,s.theoretical_project,
+        s.local_extent,s.follow_selected,s.simulation_follow_id,s.overview};
+    if(s.experiment_system) {
+        s.session=std::move(s.experiment_system->session);
+        s.render=s.experiment_system->render;s.selected=s.experiment_system->selected;
+        s.theoretical_project=std::move(s.experiment_system->theoretical_project);
+        s.experiment_system.reset();
+    }else {
+        s.session=SandboxSession(make_solar_system_project());s.selected=3;
+        s.render=RenderConfig{};s.render.camera.zoom=.55;s.theoretical_project.reset();
+    }
+    s.session.set_playing(false);
+    const auto render=s.render;
+    reset_experiment_view(s);s.render=render;
+    s.velocity_tool=false;s.overview=StudioOverview::FullSystem;
+    s.render.camera={};s.render.camera.zoom=.55;initialize_studio_presentation(s);
+    s.workspace=StudioWorkspace::Explore;s.inspector_open=false;s.inspector_tab_request=0;
+    s.select_pixel_tab=false;s.saved_view.reset();s.body_filter.fill(0);
+    s.history.finish();s.history.record(s.session.project_for_save(),"Return to system");s.history.finish();
+    s.document_revision=s.session.project_revision();s.last_document_edit=s.document_clock;
+    s.notice="System restored. Resume experiment to continue the task.";
+    return true;
+}
+bool resume_studio_mission(StudioState& s) {
+    if(!s.suspended_experiment || s.camera_transition || !s.session.project().mission_id.empty())return false;
+    if(s.demos.active()!=DemoPreset::None)exit_studio_preset(s);
+    s.session.set_playing(false);
+    s.experiment_system=StudioState::SceneSession{std::move(s.session),s.render,s.selected,s.theoretical_project};
+    s.session=std::move(s.suspended_experiment->session);
+    auto saved=std::move(*s.suspended_experiment);
+    s.suspended_experiment.reset();
+    configure_studio_mission_view(s);s.render=saved.render;
+    s.selected=saved.selected;s.theoretical_project=std::move(saved.theoretical_project);
+    s.local_extent=saved.local_extent;s.follow_selected=saved.follow_selected;
+    s.simulation_follow_id=std::move(saved.simulation_follow_id);s.overview=saved.overview;
+    s.workspace=StudioWorkspace::Experiment;s.inspector_open=true;s.inspector_tab_request=1;
+    s.history.finish();s.history.record(s.session.project_for_save(),"Resume experiment","probe");s.history.finish();
+    s.document_revision=s.session.project_revision();s.last_document_edit=s.document_clock;
+    s.notice="Experiment resumed at the paused time.";return true;
 }
 bool set_studio_integrator(StudioState& s,IntegratorSettings settings) {
     if(s.session.mode()!=SessionMode::Design||s.camera_transition)return false;

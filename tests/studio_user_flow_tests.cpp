@@ -167,11 +167,116 @@ static void surface_edit_survives_analysis_and_reopening() {
     std::filesystem::remove(path);
 }
 
+static void featured_earth_reopens_saved_physical_surface() {
+    UserFlow ui;
+    assert(apply_studio_celestial_preset(ui.state,3));ui.draw();ui.draw();
+    ui.click("##sidebar_","Bodies");ui.settle();
+    ui.click("##objects_","EARTH###Earth##earth");ui.settle();
+    assert(ui.state.design_view && ui.state.selected==1);
+    ui.click(ui.rect("##scene_","##scene-interaction").GetCenter());
+    assert(!ui.state.session.project().bodies[1].design.sculpt_visible.empty());
+    const auto sculpted=project_document(ui.state.session.project());
+    const auto dir=std::filesystem::temp_directory_path()/"planet-studio-user-flow";
+    std::filesystem::create_directories(dir);const auto path=dir/"physical-surface.json";
+    std::snprintf(ui.state.path.data(),ui.state.path.size(),"%s",path.string().c_str());
+    ui.click("##sidebar_","Save");assert(ui.state.notice=="Saved");
+    ui.click("##scene_","Back to system");ui.settle();
+    ui.click("##sidebar_","Featured");ui.draw();ui.draw();
+    auto* stories=studio_test_window("##objects_");assert(stories);
+    ui.click({stories->WorkRect.Min.x+40,stories->WorkRect.Min.y+40});ui.settle();
+    assert(ui.state.design_view && ui.state.session.project().bodies[ui.state.selected].id=="earth");
+    assert(ui.state.demos.active()==DemoPreset::None);
+    assert(project_document(ui.state.session.project())==sculpted);
+    assert(project_document(open_studio_project(path,false))==sculpted);
+    ui.click("##scene_","Back to system");ui.settle();
+    stories=studio_test_window("##objects_");assert(stories);
+    ui.click({stories->WorkRect.Min.x+40,stories->WorkRect.Min.y+40});ui.settle();
+    assert(ui.state.design_view && project_document(ui.state.session.project())==sculpted);
+    std::filesystem::remove(path);
+}
+
+static void opening_physical_scene_scrolls_without_camera_jump() {
+    UserFlow ui;
+    assert(apply_studio_celestial_preset(ui.state,3));
+    const auto project=ui.state.session.project();
+    ui.state=StudioState(project,"opening-scroll.json");
+    initialize_studio_presentation(ui.state);ui.draw();ui.draw();
+    const auto canvas=ui.rect("##scene_","##scene-interaction");
+    ImGui::GetIO().AddMousePosEvent(canvas.GetCenter().x,canvas.GetCenter().y);ui.draw();ui.draw();
+    const double before=ui.state.render.camera.zoom;
+    ImGui::GetIO().AddMouseWheelEvent(0,1);ui.draw();ui.draw();
+    assert(std::abs(ui.state.render.camera.zoom/before-.88)<1e-6 &&
+        "First scroll must zoom in smoothly from the opening camera");
+}
+
+static void mission_overview_restores_system() {
+    UserFlow ui;
+    const auto system=project_document(ui.state.session.project());
+    assert(start_studio_mission(ui.state,"orbit-change",true));
+    select_studio_overview(ui.state,StudioOverview::InnerSystem);ui.settle();
+    assert(project_document(ui.state.session.project())==system);
+    assert(ui.state.overview==StudioOverview::InnerSystem);
+    assert(!ui.state.design_view && ui.state.suspended_experiment);
+}
+
+static void mission_resume_exits_demo() {
+    for(const auto preset:{DemoPreset::EarthTerrain,DemoPreset::Collision}) {
+        UserFlow ui;
+        assert(start_studio_mission(ui.state,"orbit-change",true));
+        ui.state.session.seek(12);
+        assert(leave_studio_mission(ui.state));
+        activate_studio_preset(ui.state,preset);ui.draw();
+        ui.click("##scene_","Resume experiment");ui.draw();
+        assert(ui.state.demos.active()==DemoPreset::None && !ui.state.saved_view);
+        const auto input=make_studio_render_input(ui.state);
+        assert(input.project.mission_id=="orbit-change");
+        assert(ui.state.session.snapshot().time==12);
+    }
+}
+
+static void mission_resume_preserves_framing() {
+    for(const char* task:{"orbit-change","jupiter-flyby"}) {
+        UserFlow ui;
+        assert(start_studio_mission(ui.state,task,true));
+        ui.state.session.seek(12);
+        focus_studio_selected(ui.state);ui.settle();
+        const auto before=make_studio_render_input(ui.state);
+        const auto selected=ui.state.selected;
+        assert(leave_studio_mission(ui.state));
+        assert(resume_studio_mission(ui.state));
+        const auto after=make_studio_render_input(ui.state);
+        assert(after.project.view_extent==before.project.view_extent);
+        assert(after.config.camera.zoom==before.config.camera.zoom);
+        assert(after.config.camera.target.x==before.config.camera.target.x);
+        assert(after.config.camera.target.y==before.config.camera.target.y);
+        assert(ui.state.selected==selected && ui.state.follow_selected);
+    }
+}
+
 int main() {
     const std::string test=std::getenv("PLANET_USER_FLOW")?std::getenv("PLANET_USER_FLOW"):"all";
     if(test=="all"||test=="catalog")catalog_search_matches_visible_names();
     if(test=="all"||test=="compact")compact_comparison_controls_remain_accessible();
     if(test=="all"||test=="mission")loading_mission_keeps_task_controls_visible();
     if(test=="all"||test=="surface")surface_edit_survives_analysis_and_reopening();
+    if(test=="all"||test=="physical-surface")featured_earth_reopens_saved_physical_surface();
+    if(test=="all"||test=="opening-scroll")opening_physical_scene_scrolls_without_camera_jump();
+    if(test=="all"||test=="mission-overview")mission_overview_restores_system();
+    if(test=="all"||test=="mission-demo")mission_resume_exits_demo();
+    if(test=="all"||test=="mission-framing")mission_resume_preserves_framing();
+    if(test=="all"||test=="mission-return") {
+        UserFlow ui;
+        auto edited=ui.state.session.project();edited.bodies[3].design.relief=2.1;
+        assert(apply_studio_edit(ui.state,edited,"Relief","earth"));
+        const auto system=project_document(ui.state.session.project());
+        assert(start_studio_mission(ui.state,"orbit-change",true));ui.draw();ui.draw();
+        ui.state.session.seek(12);ui.draw();
+        ui.click("##scene_","Back to system");ui.settle();
+        assert(project_document(ui.state.session.project())==system);
+        assert(ui.state.workspace==StudioWorkspace::Explore && !ui.state.design_view);
+        ui.click("##scene_","Resume experiment");ui.settle();
+        assert(ui.state.session.project().mission_id=="orbit-change");
+        assert(ui.state.session.snapshot().time==12 && ui.state.session.project().experiment->impulses.size()==1);
+    }
     std::cout<<"User workflows passed\n";
 }

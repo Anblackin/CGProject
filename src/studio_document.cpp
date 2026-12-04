@@ -45,16 +45,17 @@ void check_draft(StudioState& state) {
     state.recovery_blocked = false;
     state.source_unavailable = false;
     try {
+        std::string saved_document;
         state.recovery_offer = read_recovery(state.document_path);
         if (state.recovery_offer) {
             try {
                 std::ifstream source(state.document_path);
                 if (!source) throw std::runtime_error("Saved source is missing");
-                read_project(source);
+                saved_document=project_document(read_project(source));
             } catch (const std::exception&) { state.source_unavailable = true; }
         }
         if (state.recovery_offer && !state.source_unavailable &&
-            state.recovery_offer->document == state.history.current_document()) {
+            state.recovery_offer->document == saved_document) {
             state.recovery_writer->clear(state.document_path);
             state.recovery_offer.reset();
         }
@@ -93,6 +94,13 @@ bool travel_history(StudioState& state, bool redo) {
 }
 
 } // namespace
+
+StudioState make_studio_startup(const std::filesystem::path& path, bool load_saved) {
+    StudioState state(load_saved?open_studio_project(path,false):make_solar_system_project(),path.u8string());
+    initialize_studio_document(state);
+    initialize_studio_presentation(state);
+    return state;
+}
 
 Project open_studio_project(const std::filesystem::path& path, bool create_if_missing) {
     try {
@@ -183,6 +191,7 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         state.session=std::move(candidate);
         state.history.reset_saved(state.session.project());
         state.theoretical_project.reset();
+        state.experiment_system.reset();state.suspended_experiment.reset();
         state.compare_design=false;state.design_reference.reset();state.design_reference_id.clear();
         state.document_revision = state.session.project_revision();
         state.document_path = target;
@@ -208,6 +217,7 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         sync_name(state);
         if (state.recovery_writer) check_draft(state);
         configure_studio_mission_view(state);
+        initialize_studio_presentation(state);
         state.notice = "Loaded";
         return true;
     } catch (const std::exception& error) { state.notice = error.what(); return false; }
@@ -272,6 +282,10 @@ bool restore_studio_draft(StudioState& state) {
     SandboxSession candidate(project_from_document(document));
     auto history=state.history;
     if(state.source_unavailable)history.invalidate_saved();
+    else if(history.current_document()==document) {
+        std::ifstream source(state.document_path);
+        if(source)history.reset_saved(read_project(source));
+    }
     history.record(candidate.project(),"Restore draft");history.finish();
     const bool changed_units=state.session.project().units!=candidate.project().units || state.session.project().flexible_catalog!=candidate.project().flexible_catalog;
     state.session=std::move(candidate);state.history=std::move(history);

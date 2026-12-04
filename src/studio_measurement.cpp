@@ -128,7 +128,9 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     add(input.config.preview_light);add(input.config.light_azimuth);add(input.config.light_elevation);
     add(input.reference_project.has_value());
     add(input.project.view_extent); add(input.project.display_scale); add(input.project.solar_system);
-    add(state.show_reference_orbit);add(input.config.true_scale);add(input.config.eclipses);add(input.config.tone_mapping);add(input.config.photographic);add(input.config.celestial_sky);add(input.config.exposure_ev);add(input.config.bloom);add(input.config.near_clip);
+    // near_clip follows camera zoom in astronomical scenes. It belongs to the
+    // exact image key, so completed camera frames remain publishable in motion.
+    add(state.show_reference_orbit);add(input.config.true_scale);add(input.config.eclipses);add(input.config.tone_mapping);add(input.config.photographic);add(input.config.celestial_sky);add(input.config.exposure_ev);add(input.config.bloom);
     for (const auto& body : input.project.bodies) {
         add(body.id.size()); key.append(body.id); add(body.kind); add(body.display_radius);
     }
@@ -288,7 +290,7 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
             } else {
                 if (completed->request.preview && completed->frame->render_ms > 0) {
                     const double previous = double(completed->request.input.config.width) / input.config.width;
-                    pipeline.preview_scale = std::clamp(previous * std::sqrt(45.0 / completed->frame->render_ms), .25, .5);
+                    pipeline.preview_scale = std::clamp(previous * std::sqrt(16.0 / completed->frame->render_ms), .125, .5);
                 }
                 cache.request_to_display_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - completed->request.submitted_at).count();
@@ -397,6 +399,7 @@ bool studio_frame_can_interact(const StudioState& state) {
     const auto& shown = cache.displayed_input->config.camera;
     const auto& desired = current.config.camera;
     return shown.yaw == desired.yaw && shown.pitch == desired.pitch && shown.roll==desired.roll &&
+           cache.displayed_input->config.near_clip==current.config.near_clip &&
            shown.zoom == desired.zoom && shown.target.x == desired.target.x &&
            shown.target.y == desired.target.y && shown.target.z==desired.target.z;
 }

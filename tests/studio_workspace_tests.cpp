@@ -2,9 +2,12 @@
 #include "planet_sandbox/solar_system.h"
 
 #include <cassert>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <filesystem>
+#include <fstream>
 
 using namespace planet_sandbox;
 
@@ -247,6 +250,34 @@ void opening_presentation_changes_only_the_view() {
     initialize_studio_presentation(mission);
     assert(mission.render.camera.zoom==camera.zoom && mission.render.camera.target.x==camera.target.x);
 }
+
+void opening_saved_physical_scene_keeps_planets_visible() {
+    StudioState source(make_solar_system_project(),"saved-scene.json");
+    assert(apply_studio_celestial_preset(source,3));
+    auto project=source.session.project();project.bodies[1].design.relief=3.01;
+    const auto document=project_document(project);
+    StudioState reopened(project_from_document(document),"saved-scene.json");
+    initialize_studio_presentation(reopened);
+    reopened.render.width=640;reopened.render.height=400;
+    const auto input=make_studio_render_input(reopened);
+    const auto frame=render_scene(input.project,input.snapshot,input.config);
+    const auto sun=std::count(frame.body_index.begin(),frame.body_index.end(),0);
+    const auto earth=std::count(frame.body_index.begin(),frame.body_index.end(),1);
+    assert(sun>=100 && earth>=10 && "Saved physical scenes must open with visible bodies");
+    assert(project_document(reopened.session.project())==document && !reopened.history.dirty());
+    assert(std::abs(reopened.session.project().bodies[1].design.relief-3.01)<1e-12);
+    assert(reopened.session.project().bodies[1].radius<.0001);
+    const auto path=std::filesystem::temp_directory_path()/"planet-studio-opening-scene.json";
+    {std::ofstream saved(path);saved<<document;}
+    StudioState loaded(make_solar_system_project(),"empty.json");
+    assert(load_studio_document(loaded,path,true));
+    const auto loaded_input=make_studio_render_input(loaded);
+    const auto loaded_frame=render_scene(loaded_input.project,loaded_input.snapshot,loaded_input.config);
+    assert(std::count(loaded_frame.body_index.begin(),loaded_frame.body_index.end(),1)>=10 &&
+        "Loading a saved physical scene must show Earth");
+    assert(project_document(loaded.session.project())==document);
+    std::filesystem::remove(path);
+}
 } // namespace
 
 int main() {
@@ -261,5 +292,6 @@ int main() {
     workspace_switch_ends_sculpt_stroke();
     viewport_preserves_aspect_without_changing_camera_or_physics();
     opening_presentation_changes_only_the_view();
+    opening_saved_physical_scene_keeps_planets_visible();
     std::cout << "Studio workspace layout and transitions passed\n";
 }

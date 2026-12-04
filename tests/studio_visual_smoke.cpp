@@ -12,7 +12,7 @@
 #include <thread>
 using namespace planet_sandbox;
 int main(int argc,char** argv) {
-    if(argc<2||argc>3){std::cerr<<"Usage: planet_studio_visual_smoke OUTPUT.png [explore|analyze|compact|earth|eclipse|jupiter|moon|mission]\n";return 1;}
+    if(argc<2||argc>4){std::cerr<<"Usage: planet_studio_visual_smoke OUTPUT.png [explore|analyze|compact|earth|eclipse|jupiter|moon|lunar-close|home|mission|saved PROJECT.json]\n";return 1;}
     if(!glfwInit()){std::cerr<<"GLFW initialization failed\n";return 1;}
     glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,0);
@@ -26,11 +26,21 @@ int main(int argc,char** argv) {
     s.render.camera.target=s.session.snapshot().bodies[3].position;s.render.camera.zoom=.15;
     s.pending_delta={.05,.09};
     s.workspace=StudioWorkspace::Experiment;s.inspector_open=true;
-    const std::string preset=argc==3?argv[2]:"";
+    const std::string preset=argc>=3?argv[2]:"";
     if(preset=="compact"){io.DisplaySize={960,640};glfwSetWindowSize(window,960,640);}
-    if(argc==3 && preset!="analyze" && preset!="compact") {
+    if(argc>=3 && preset!="analyze" && preset!="compact") {
         s.session.return_to_design();
-        if(preset=="explore") {
+        if(preset=="home") {
+            s=make_studio_startup(argc==4?argv[3]:"visual-smoke.json",false);
+        }else if(preset=="lunar-close") {
+            s=StudioState(make_physical_solar_system_project(true),"visual-smoke.json");
+            s.selected=9;focus_studio_selected(s);
+            s.render.camera.yaw=0;s.render.camera.pitch=.2;s.render.camera.roll=0;
+        }else if(preset=="saved") {
+            assert(argc==4);
+            s=StudioState(open_studio_project(argv[3],false),argv[3]);
+            initialize_studio_presentation(s);
+        }else if(preset=="explore") {
             s=StudioState(make_solar_system_project(),"visual-smoke.json");s.render.width=960;s.render.height=600;
             initialize_studio_presentation(s);
         }else if(preset=="earth") {

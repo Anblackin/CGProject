@@ -8,6 +8,21 @@
 #include <iostream>
 using namespace planet_sandbox;
 int main() {
+    {
+        auto lunar=make_physical_solar_system_project(true);
+        auto moon=lunar.bodies[9];moon.position={0,0,0};moon.radius=.5;moon.display_radius=.5;
+        moon.rotation_period=0;moon.parent_id.clear();moon.appearance.clouds=0;moon.appearance.ring_width=0;
+        lunar.bodies={moon};lunar.view_extent=1;lunar.display_scale=1;
+        SceneSnapshot view;view.bodies={{"moon",{0,0,0},{},moon.mass,.5}};
+        RenderConfig config;config.width=160;config.height=120;config.workers=1;
+        const auto original=render_scene(lunar,view,config);
+        lunar.bodies[0].appearance.primary="#ff0000";
+        lunar.bodies[0].appearance.secondary="#00ff00";
+        lunar.bodies[0].appearance.bands=30;
+        const auto changed=render_scene(lunar,view,config);
+        assert(original.image.rgb==changed.image.rgb && "Moon must use lunar imagery rather than generic procedural bands");
+        assert(std::count(original.body_index.begin(),original.body_index.end(),0)>100);
+    }
     Project p;p.bodies={{"sun","Sun",1,.1,{-10,0,0},{}},{"target","Target",1,.5,{0,0,0},{}}};p.view_extent=1;
     p.bodies[0].kind=BodyKind::Sun;
     SceneSnapshot snapshot;snapshot.bodies={{"sun",{-10,0,0},{},1,.1},{"target",{0,0,0},{},1,.5}};

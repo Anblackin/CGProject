@@ -35,10 +35,7 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         try {
             const char* path = argc > 1 ? argv[1] : "my-solar-system.json";
-            planet_sandbox::StudioState state(
-                planet_sandbox::open_studio_project(std::filesystem::u8path(path), argc <= 1), path);
-            planet_sandbox::initialize_studio_document(state);
-            planet_sandbox::initialize_studio_presentation(state);
+            auto state=planet_sandbox::make_studio_startup(std::filesystem::u8path(path),argc>1);
 
             glfwSetErrorCallback(glfw_error);
             if (!glfwInit()) throw std::runtime_error("Could not initialize GLFW");

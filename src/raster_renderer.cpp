@@ -386,7 +386,8 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
             smoothstep(texel[0]*1.25,texel[0]*1.25+.12,texel[2])*
                 (1-smoothstep(.18,.42,texel[1]))*(1-ice):0;
         const bool rocky=material.kind==BodyKind::Mercury || material.kind==BodyKind::Earth ||
-            material.kind==BodyKind::Mars || material.venus_surface_pass;
+            material.kind==BodyKind::Mars || material.venus_surface_pass ||
+            (material.kind==BodyKind::Custom && material.color_map);
         double surface_diffuse=diffuse,surface_specular=0;
         if(rocky) {
             const auto response=rock_surface_reflectance(normal,material.light,view,
@@ -1429,7 +1430,7 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
         (material.adaptive_geometry ? material.mesh_detail.latitude_steps : rasterizer.mesh_rows(center,radius)) : 16;
     const int longitude_steps = latitude_steps * 2;
     const double spin = time * 0.45 +
-                        (material.kind == BodyKind::Custom ? material.appearance.seed * 0.017 : 0.0);
+                        (material.kind == BodyKind::Custom && !material.color_map ? material.appearance.seed * 0.017 : 0.0);
     const double c = std::cos(spin), s = std::sin(spin);
     const double tilt = material.kind == BodyKind::Uranus
         ? (98.0 + material.design->axis_tilt_offset) * pi / 180.0 : 0.0;
@@ -1444,7 +1445,7 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
             ? Vec3{tipped.x*std::cos(.35)+tipped.z*std::sin(.35),tipped.y,
                    -tipped.x*std::sin(.35)+tipped.z*std::cos(.35)} : tipped;
     };
-    if (material.color_map && !material.cloud_pass && !material.adaptive_geometry) {
+    if (material.color_map && material.kind!=BodyKind::Custom && !material.cloud_pass && !material.adaptive_geometry) {
         const auto mesh=solar_surface_mesh(material.kind,*material.design,
             material.venus_surface_pass?SolarShapeLayer::VenusRadar:SolarShapeLayer::Visible,latitude_steps);
         std::vector<Vertex> transformed(mesh->vertices.size());
@@ -1468,7 +1469,7 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
                              std::sin(theta) * std::sin(phi)};
             const Vec3 normal = transform(local);
             double relief = 1.0;
-            if (material.color_map && !material.cloud_pass) {
+            if (material.color_map && material.kind!=BodyKind::Custom && !material.cloud_pass) {
                 const auto layer=material.venus_surface_pass?SolarShapeLayer::VenusRadar:SolarShapeLayer::Visible;
                 relief=mesh_shape_multiplier(material.kind,double(col)/longitude_steps,double(row)/latitude_steps,
                                               *material.design,layer,material.mesh_detail);
@@ -1677,6 +1678,10 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
                 material.ring_map = &solar_texture(found->kind, AssetLayer::Ring);
             }
             scale_factor = found->display_radius * project.display_scale / found->radius;
+        }
+        if(project.solar_system && found->kind==BodyKind::Custom && found->id=="moon") {
+            material.design=&found->design;
+            material.color_map=&lunar_texture();
         }
         scale_factor=visible_body_radius(project,*found,body.radius,config.true_scale)/body.radius;
         material.spec=&*found;material.id=body.id;

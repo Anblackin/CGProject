@@ -57,6 +57,18 @@ void initialize_studio_presentation(StudioState& state) {
     state.render.camera.pitch=-.82;
     state.render.camera.roll=-.08;
     state.render.camera.target={-state.session.project().view_extent*.20,0,0};
+    const auto& project=state.session.project();
+    if(project.units==SimulationUnits::Astronomical && project.duration_days<=0) {
+        // Opening an orbital overview needs visible discs; physical radii remain
+        // in the model and can be enabled explicitly for local observations.
+        state.render.true_scale=false;
+        double extent=0;
+        for(const auto& body:project.bodies)
+            extent=std::max(extent,std::hypot(body.position.x,body.position.y,body.position.z)+
+                visible_body_radius(project,body,body.radius,false));
+        state.render.camera.zoom=std::min(.55,std::max(1e-9,extent/project.view_extent*.70));
+        state.render.camera.target={-extent*.20,0,0};
+    }
 }
 
 void resize_studio_viewport(StudioState& state,float width,float height) {

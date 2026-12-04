@@ -8,6 +8,16 @@
 #include <thread>
 using namespace planet_sandbox;
 int main() {
+    {
+        StudioState flight(make_physical_solar_system_project(true),"physical-flight.json");
+        begin_studio_design_focus(flight,3);
+        const double world_distance=flight.session.project().view_extent*flight.camera_transition->to.zoom;
+        while(flight.camera_transition)advance_studio(flight,.1);
+        const auto close=make_studio_render_input(flight);
+        assert(std::abs(world_distance/(close.project.view_extent*close.config.camera.zoom)-1)<1e-10);
+        return_studio_overview(flight);
+        assert(std::abs(flight.session.project().view_extent*flight.camera_transition->from.zoom/world_distance-1)<1e-10);
+    }
     StudioState s(make_solar_system_project(),"celestial-test.json");
     assert(apply_studio_celestial_preset(s,3));
     assert(s.session.project().bodies.size()==3);
