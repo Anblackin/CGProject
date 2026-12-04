@@ -68,11 +68,13 @@ Project read_project(std::istream& input) {
     }
     const bool v2 = schema == 2;
     Project project;
-    const std::string units = document.value("units", "teaching");
-    if (units == "astronomical") project.units = SimulationUnits::Astronomical;
-    else if (units != "teaching") throw std::invalid_argument("Unknown simulation units: " + units);
-    project.epoch_jd = document.value("epoch_jd", project.epoch_jd);
-    project.flexible_catalog = document.value("flexible_catalog", false);
+    if (v2) {
+        const std::string units = document.value("units", "teaching");
+        if (units == "astronomical") project.units = SimulationUnits::Astronomical;
+        else if (units != "teaching") throw std::invalid_argument("Unknown simulation units: " + units);
+        project.epoch_jd = document.value("epoch_jd", project.epoch_jd);
+        project.flexible_catalog = document.value("flexible_catalog", false);
+    }
     const std::string type = document.value("type", "sandbox");
     if (type != "sandbox" && type != "solar-system") {
         throw std::invalid_argument("Unknown project type: " + type);
@@ -91,12 +93,15 @@ Project read_project(std::istream& input) {
         body.radius = item.at("radius").get<double>();
         body.position = parse_world_vector(item.at("position"), v2);
         body.velocity = parse_world_vector(item.at("velocity"), v2);
-        body.parent_id = item.value("parent_id", "");
-        body.physical_radius = item.value("physical_radius", 0.0);
-        body.rotation_period = item.value("rotation_period", 0.0);
-        body.axial_tilt_degrees = item.value("axial_tilt_degrees", 0.0);
-        body.spin_phase_degrees = item.value("spin_phase_degrees", 0.0);
-        body.display_radius = fixed_solar ? item.at("display_radius").get<double>() : item.value("display_radius", 0.0);
+        if (v2) {
+            body.parent_id = item.value("parent_id", "");
+            body.physical_radius = item.value("physical_radius", 0.0);
+            body.rotation_period = item.value("rotation_period", 0.0);
+            body.axial_tilt_degrees = item.value("axial_tilt_degrees", 0.0);
+            body.spin_phase_degrees = item.value("spin_phase_degrees", 0.0);
+        }
+        if (fixed_solar) body.display_radius = item.at("display_radius").get<double>();
+        else if (v2) body.display_radius = item.value("display_radius", 0.0);
         if (project.solar_system || project.flexible_catalog) {
             body.kind = parse_body_kind(fixed_solar ? item.at("kind").get<std::string>() : item.value("kind", "custom"));
             body.design = baseline_design(body.kind);

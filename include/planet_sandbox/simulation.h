@@ -48,6 +48,7 @@ public:
     std::unique_ptr<Simulation> clone() const;
     void apply_impulse(const std::string& body, WorldVec3 delta);
     double gravitational_constant() const;
+    bool uses_legacy_orbit_primary() const;
 
 private:
     struct Impl;

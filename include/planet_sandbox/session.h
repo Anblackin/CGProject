@@ -29,6 +29,7 @@ public:
     void replace_project(Project project);
     void add_planet();
     void reset_body_design(BodyKind kind);
+    void reset_body_design(const std::string& id);
     void begin_simulation();
     void return_to_design();
     void reset_simulation();

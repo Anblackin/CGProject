@@ -272,6 +272,123 @@ void clones_resolve_vertical_collisions_independent_of_display_size() {
          "Survivor is not addressable after another clone");
 }
 
+void legacy_json_ignores_v2_only_fields() {
+    const std::string legacy = R"("units":"astronomical","flexible_catalog":true,"epoch_jd":1000,
+      "bodies":[{"id":"old","mass":1,"radius":0.01,"position":[0,0],"velocity":[0,0],
+      "display_radius":0.5,"physical_radius":0.001,"rotation_period":4,"axial_tilt_degrees":12,
+      "spin_phase_degrees":21,"parent_id":"anchor"},
+      {"id":"anchor","mass":1,"radius":0.01,"position":[1,2],"velocity":[0,0]}]})";
+    for (const char* version : {"{", "{\"schema_version\":1,"}) {
+        const auto project = parse(version + legacy);
+        const auto& body = project.bodies.front();
+        near(Simulation(project).gravitational_constant(), 1, 0, "Legacy extension changed the force scale");
+        require(!project.flexible_catalog && project.epoch_jd == 2451545.0, "Legacy extension changed project mode");
+        require(body.parent_id.empty() && body.display_radius == 0 && body.physical_radius == 0 && body.rotation_period == 0 &&
+                body.axial_tilt_degrees == 0 && body.spin_phase_degrees == 0, "Legacy extension changed the body model");
+    }
+    const auto fixed = round_trip(make_solar_system_project());
+    near(fixed.bodies[3].display_radius, .31, 0, "Fixed solar catalog lost its legacy display radius");
+}
+
+std::string live_parent(const SceneSnapshot& frame, const std::string& id) {
+    const auto body = std::find_if(frame.bodies.begin(), frame.bodies.end(), [&](const BodyState& state) {
+        return state.id == id;
+    });
+    require(body != frame.bodies.end(), "Expected body is missing after a collision");
+    return body->parent_id;
+}
+
+void normal_merge_reparents_children_in_live_and_predicted_states() {
+    Project project;
+    project.flexible_catalog = true;
+    project.bodies = {{"host", "Host", .001, .1, {}, {0,0,1}},
+                      {"winner", "Winner", .002, .1, {0,0,.4}, {0,0,-1}},
+                      {"moon", "Moon", .00001, .01, {0,0,2}, {0,0,4}}};
+    project.bodies[2].parent_id = "host";
+    Simulation simulation(project);
+    auto branch = simulation.clone();
+    auto forecast_branch = simulation.clone();
+    simulation.advance_to(.15);
+    branch->advance_to(.15);
+    require(live_parent(simulation.snapshot(), "moon") == "winner", "Live moon kept its absorbed parent");
+    require(live_parent(branch->snapshot(), "moon") == "winner", "Cloned moon kept its absorbed parent");
+
+    auto checkpoint = simulation.clone();
+    for (const auto& forecast : {predict_orbit(*checkpoint, .01, 2), predict_orbit(*forecast_branch, .15, 12)}) {
+        const auto escape = std::find_if(forecast.events.begin(), forecast.events.end(), [](const OrbitEvent& event) {
+            return event.kind == OrbitEventKind::Escape && event.body == "moon" && event.other == "winner";
+        });
+        require(escape != forecast.events.end(), "Orbital diagnostics missed the merged parent");
+    }
+}
+
+void descendant_survivor_is_promoted_to_absorbed_ancestors_parent() {
+    Project project;
+    project.flexible_catalog = true;
+    project.bodies = {{"root", "Root", 1, .1, {10,0,0}, {}},
+                      {"host", "Host", .001, .1, {}, {}},
+                      {"middle", "Middle", .001, .01, {1,0,0}, {}},
+                      {"winner", "Winner", .002, .1, {0,0,.1}, {}},
+                      {"moon", "Moon", .00001, .01, {0,0,2}, {}}};
+    project.bodies[1].parent_id = "root";
+    project.bodies[2].parent_id = "host";
+    project.bodies[3].parent_id = "middle";
+    project.bodies[4].parent_id = "winner";
+    Simulation simulation(project);
+    auto checkpoint = simulation.clone();
+    const auto frame = checkpoint->snapshot();
+    require(live_parent(frame, "winner") == "root", "Descendant survivor was not promoted out of the collision branch");
+    require(live_parent(frame, "middle") == "winner", "Former ancestor did not follow the promoted survivor");
+    require(live_parent(frame, "moon") == "winner", "Merger disturbed the survivor's existing children");
+    project.bodies[3].parent_id = "host";
+    require(live_parent(Simulation(project).snapshot(), "winner") == "root",
+            "Direct child survivor acquired a self parent or lost its grandparent");
+}
+
+void explicit_hierarchy_disables_mass_inferred_orbits() {
+    Project project;
+    project.flexible_catalog = true;
+    project.bodies = {{"ancestor", "Ancestor", .001, .01, {}, {}},
+                      {"parent", "Parent", .002, .01, {0,0,1}, {}},
+                      {"grandchild", "Grandchild", 1, .01, {0,0,4}, {0,0,5}}};
+    project.bodies[1].parent_id = "ancestor";
+    project.bodies[2].parent_id = "parent";
+    const auto inferred_ancestor_orbit = [](const OrbitPrediction& forecast) {
+        return std::any_of(forecast.events.begin(), forecast.events.end(), [](const OrbitEvent& event) {
+            return event.kind == OrbitEventKind::Escape && event.body == "ancestor" && event.other == "grandchild";
+        });
+    };
+    Simulation hierarchy(project);
+    require(!inferred_ancestor_orbit(predict_orbit(hierarchy, .01, 2)),
+            "Mass heuristic invented an orbit about a grandchild");
+    for (auto& body : project.bodies) body.parent_id.clear();
+    Simulation flexible_flat(project);
+    require(!inferred_ancestor_orbit(predict_orbit(flexible_flat, .01, 2)),
+            "Flexible project inferred a parent for an unparented body");
+    project.flexible_catalog = false;
+    Simulation legacy(project);
+    require(inferred_ancestor_orbit(predict_orbit(legacy, .01, 2)), "Flat legacy project lost the inferred primary");
+}
+
+void body_design_reset_selects_an_unambiguous_identity() {
+    auto project = make_physical_solar_system_project(false);
+    project.bodies[3].design.relief = 2;
+    auto second_earth = project.bodies[3];
+    second_earth.id = "earth-copy";
+    second_earth.design.relief = 3;
+    second_earth.position.x += 2;
+    project.bodies.push_back(second_earth);
+    SandboxSession session(project);
+    rejects([&] { session.reset_body_design(BodyKind::Earth); }, "Ambiguous kind reset changed one of two Earths");
+    near(session.project().bodies[3].design.relief, 2, 0, "Ambiguous reset changed the first Earth");
+    near(session.project().bodies.back().design.relief, 3, 0, "Ambiguous reset changed the second Earth");
+    session.reset_body_design("earth-copy");
+    near(session.project().bodies[3].design.relief, 2, 0, "Resetting the second Earth changed the first Earth");
+    near(session.project().bodies.back().design.relief, 1, 0, "Selected Earth did not reset to its design defaults");
+    near(session.project().bodies.back().position.x, second_earth.position.x, 0, "Design reset changed the selected orbit");
+    rejects([&] { session.reset_body_design("missing"); }, "Unknown reset ID was accepted");
+}
+
 } // namespace
 
 int main() {
@@ -286,6 +403,20 @@ int main() {
         spin_supports_phase_retrograde_period_and_tilt();
         physical_catalog_keeps_parents_and_rejects_cycles();
         clones_resolve_vertical_collisions_independent_of_display_size();
+        bool review_cases_passed = true;
+        for (const auto run : {legacy_json_ignores_v2_only_fields,
+                              normal_merge_reparents_children_in_live_and_predicted_states,
+                              descendant_survivor_is_promoted_to_absorbed_ancestors_parent,
+                              explicit_hierarchy_disables_mass_inferred_orbits,
+                              body_design_reset_selects_an_unambiguous_identity}) {
+            try {
+                run();
+            } catch (const std::exception& error) {
+                std::cerr << error.what() << '\n';
+                review_cases_passed = false;
+            }
+        }
+        if (!review_cases_passed) return 1;
         std::cout << "V2 dynamics tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

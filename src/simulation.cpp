@@ -26,6 +26,7 @@ struct Simulation::Impl {
     std::vector<CollisionEvent> events;
     std::vector<BodyTrail> trails;
     std::map<std::string, std::string> registered_bodies;
+    bool legacy_orbit_primary = false;
 
     ~Impl() { reb_simulation_free(simulation); }
 
@@ -57,7 +58,25 @@ struct Simulation::Impl {
         self->events.push_back({simulation->t, survivor, absorbed});
         const auto outcome = reb_collision_resolve_merge(simulation, collision);
         if (second_wins) reb_particle_set_name(&simulation->particles[first], identity_b->first.c_str());
+        self->merge_parent_links(second_wins ? identity_b : identity_a, second_wins ? identity_a : identity_b);
         return outcome;
+    }
+
+    void merge_parent_links(std::map<std::string, std::string>::iterator survivor,
+                            std::map<std::string, std::string>::iterator absorbed) {
+        // A surviving descendant takes the absorbed ancestor's place before
+        // its former ancestors can be reattached below it.
+        for (auto ancestor = registered_bodies.find(survivor->second); ancestor != registered_bodies.end();
+             ancestor = registered_bodies.find(ancestor->second)) {
+            if (ancestor == absorbed) {
+                survivor->second = absorbed->second;
+                break;
+            }
+        }
+        for (auto& body : registered_bodies) {
+            if (body.second == absorbed->first) body.second = survivor->first;
+        }
+        registered_bodies.erase(absorbed);
     }
 
     const std::map<std::string, std::string>::value_type& identity(const reb_particle& particle) const {
@@ -83,6 +102,10 @@ struct Simulation::Impl {
 
 Simulation::Simulation(const Project& project) : impl_(new Impl) {
     validate_project(project);
+    impl_->legacy_orbit_primary = project.units == SimulationUnits::Teaching && !project.flexible_catalog &&
+        std::none_of(project.bodies.begin(), project.bodies.end(), [](const BodySpec& body) {
+            return !body.parent_id.empty();
+        });
     impl_->simulation = reb_simulation_create();
     if (!impl_->simulation) throw std::runtime_error("Could not initialize REBOUND");
     auto* simulation = impl_->simulation;
@@ -149,6 +172,7 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     if((int(warnings)&~int(REB_BINARYDATA_WARNING_POINTERS))!=0)
         throw std::runtime_error("REBOUND could not copy a complete checkpoint");
     copy->events=impl_->events;copy->trails=impl_->trails;copy->registered_bodies=impl_->registered_bodies;
+    copy->legacy_orbit_primary = impl_->legacy_orbit_primary;
     if (copy->simulation->N != impl_->simulation->N) throw std::runtime_error("REBOUND checkpoint lost particles");
     for (std::size_t index = 0; index < copy->simulation->N; ++index) {
         if (copy->identity(copy->simulation->particles[index]).first !=
@@ -163,6 +187,10 @@ std::unique_ptr<Simulation> Simulation::clone() const {
 
 double Simulation::gravitational_constant() const {
     return impl_->simulation->G;
+}
+
+bool Simulation::uses_legacy_orbit_primary() const {
+    return impl_->legacy_orbit_primary;
 }
 
 void Simulation::apply_impulse(const std::string& body,WorldVec3 delta) {

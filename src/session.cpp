@@ -113,14 +113,28 @@ void SandboxSession::add_planet() {
 
 void SandboxSession::reset_body_design(BodyKind kind) {
     if (mode_ != SessionMode::Design) throw std::logic_error("Return to Design before editing");
-    if (!project_.solar_system || kind == BodyKind::Custom) {
+    if ((!project_.solar_system && !project_.flexible_catalog) || kind == BodyKind::Custom) {
         throw std::invalid_argument("Reset requires a solar-system body");
     }
+    const auto matches = [kind](const BodySpec& body) { return body.kind == kind; };
+    const auto found = std::find_if(project_.bodies.begin(), project_.bodies.end(), matches);
+    if (found == project_.bodies.end()) throw std::invalid_argument("Body is not in the project");
+    if (std::any_of(found + 1, project_.bodies.end(), matches)) {
+        throw std::invalid_argument("Reset requires a body ID when multiple bodies have the same kind");
+    }
+    reset_body_design(found->id);
+}
+
+void SandboxSession::reset_body_design(const std::string& id) {
+    if (mode_ != SessionMode::Design) throw std::logic_error("Return to Design before editing");
     Project next = project_;
-    auto found = std::find_if(next.bodies.begin(), next.bodies.end(),
-                              [&](const BodySpec& body) { return body.kind == kind; });
+    const auto found = std::find_if(next.bodies.begin(), next.bodies.end(),
+                                    [&](const BodySpec& body) { return body.id == id; });
     if (found == next.bodies.end()) throw std::invalid_argument("Body is not in the project");
-    found->design = baseline_design(kind);
+    if ((!next.solar_system && !next.flexible_catalog) || found->kind == BodyKind::Custom) {
+        throw std::invalid_argument("Reset requires a solar-system body");
+    }
+    found->design = baseline_design(found->kind);
     replace_project(std::move(next));
 }
 
