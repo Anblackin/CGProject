@@ -1,4 +1,5 @@
 #include "planet_sandbox/session.h"
+#include "planet_sandbox/celestial_dynamics.h"
 #include "planet_sandbox/solar_system.h"
 
 #include <algorithm>
@@ -52,8 +53,8 @@ void SandboxSession::replace_project(Project project) {
 
 void SandboxSession::add_planet() {
     if (mode_ != SessionMode::Design) throw std::logic_error("Return to Design before editing");
-    if (project_.solar_system) throw std::logic_error("The solar-system catalog is fixed");
-    if (project_.bodies.size() >= 32) throw std::invalid_argument("Project is full");
+    if (project_.solar_system && !project_.flexible_catalog) throw std::logic_error("The solar-system catalog is fixed");
+    if (project_.bodies.size() >= (project_.flexible_catalog ? 64u : 32u)) throw std::invalid_argument("Project is full");
 
     Project next = project_;
     int number = 1;
@@ -68,6 +69,14 @@ void SandboxSession::add_planet() {
     body.name = "Planet " + std::to_string(number - 1);
     body.appearance.seed = static_cast<std::uint32_t>(number * 41);
     const BodySpec& anchor = next.bodies.front();
+    const bool physical = next.units == SimulationUnits::Astronomical;
+    if (physical) {
+        body.mass = 3.0e-6;
+        body.radius = 6371.0 / astronomical_unit_km;
+        body.physical_radius = body.radius;
+        body.display_radius = .31;
+    }
+    if (next.flexible_catalog) body.parent_id = anchor.id;
     const double base_radius = std::max({next.view_extent * 0.5,
                                          anchor.radius + body.radius + 0.4, 0.6});
     constexpr double golden_angle = 2.399963229728653;
@@ -75,20 +84,22 @@ void SandboxSession::add_planet() {
     for (int attempt = 0; attempt < 256; ++attempt) {
         const double radius = base_radius + (attempt / 32) * std::max(0.4, base_radius * 0.35);
         const double angle = attempt * golden_angle;
-        const Vec2 candidate{anchor.position.x + radius * std::cos(angle),
-                             anchor.position.y + radius * std::sin(angle)};
+        const WorldVec3 candidate{anchor.position.x + radius * std::cos(angle),
+                                  anchor.position.y + radius * std::sin(angle), anchor.position.z};
         const bool overlaps = std::any_of(next.bodies.begin(), next.bodies.end(),
                                           [&](const BodySpec& existing) {
             const double dx = candidate.x - existing.position.x;
             const double dy = candidate.y - existing.position.y;
-            const double clearance = body.radius + existing.radius + 0.05;
-            return dx * dx + dy * dy <= clearance * clearance;
+            const double dz = candidate.z - existing.position.z;
+            const double clearance = body.radius + existing.radius + (physical ? 0.0 : 0.05);
+            return std::hypot(dx, dy, dz) <= clearance;
         });
         if (overlaps) continue;
         body.position = candidate;
-        const double speed = std::sqrt(anchor.mass / radius);
+        const double central_mass = physical ? anchor.mass + body.mass : anchor.mass;
+        const double speed = std::sqrt(gravitational_constant(next) * central_mass / radius);
         body.velocity = {anchor.velocity.x - speed * std::sin(angle),
-                         anchor.velocity.y + speed * std::cos(angle)};
+                         anchor.velocity.y + speed * std::cos(angle), anchor.velocity.z};
         next.view_extent = std::max(next.view_extent,
                                     std::max(std::abs(candidate.x), std::abs(candidate.y)) +
                                         body.radius * next.display_scale + 0.3);
@@ -202,8 +213,10 @@ void SandboxSession::seek(double simulated_time) {
 
 void SandboxSession::initialize_run() {
     simulation_=std::make_unique<Simulation>(project_);
-    reference_simulation_=project_.experiment?std::make_unique<Simulation>(project_):
-        project_.solar_system?std::make_unique<Simulation>(make_solar_system_project()):nullptr;
+    if (project_.experiment) reference_simulation_=std::make_unique<Simulation>(project_);
+    else if (project_.solar_system && !project_.flexible_catalog && project_.units == SimulationUnits::Teaching)
+        reference_simulation_=std::make_unique<Simulation>(make_solar_system_project());
+    else reference_simulation_.reset();
     next_impulse_=0;checkpoints_.clear();observed_events_.clear();
     store_checkpoint();record_events();
 }
@@ -232,9 +245,9 @@ void SandboxSession::advance_to(double time) {
     record_events();
 }
 
-void SandboxSession::apply_impulse(const std::string& body,Vec2 delta) {
+void SandboxSession::apply_impulse(const std::string& body,WorldVec3 delta) {
     if(mode_!=SessionMode::Simulate||playing_)throw std::logic_error("Pause simulation before changing velocity");
-    if(delta.x==0 && delta.y==0)return;
+    if(delta.x==0 && delta.y==0 && delta.z==0)return;
     auto next=simulation_->clone();next->apply_impulse(body,delta); // validate before modifying branch
     const double time=simulation_->snapshot().time;
     auto run=project_.experiment.value_or(ExperimentRun{});

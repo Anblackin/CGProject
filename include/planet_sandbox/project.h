@@ -14,6 +14,14 @@ struct Vec2 {
     double y = 0.0;
 };
 
+struct WorldVec3 : Vec2 {
+    double z = 0.0;
+
+    constexpr WorldVec3(double x = 0.0, double y = 0.0, double z = 0.0)
+        : Vec2{x, y}, z(z) {}
+    constexpr WorldVec3(Vec2 xy) : Vec2(xy) {}
+};
+
 struct Appearance {
     std::uint32_t seed = 1;
     std::string primary = "#6dbec0";
@@ -25,6 +33,7 @@ struct Appearance {
 };
 
 enum class BodyKind { Custom, Sun, Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune };
+enum class SimulationUnits { Teaching, Astronomical };
 
 struct DesignOverrides {
     std::vector<float> sculpt_visible;
@@ -63,19 +72,24 @@ struct BodySpec {
     std::string id;
     std::string name;
     double mass = 1.0;
-    double radius = 0.1;
-    Vec2 position;
-    Vec2 velocity;
+    double radius = 0.1;  // Collision radius in world units.
+    WorldVec3 position;
+    WorldVec3 velocity;
     Appearance appearance;
     BodyKind kind = BodyKind::Custom;
     double display_radius = 0.0;
     DesignOverrides design;
+    std::string parent_id;
+    double physical_radius = 0.0;  // Zero uses the collision radius.
+    double rotation_period = 0.0;  // Signed, in simulation time units. Zero uses the teaching spin.
+    double axial_tilt_degrees = 0.0;
+    double spin_phase_degrees = 0.0;
 };
 
 struct VelocityImpulse {
     double time=0;
     std::string body;
-    Vec2 delta;
+    WorldVec3 delta;
 };
 struct ExperimentRun {
     int version=1;
@@ -89,6 +103,9 @@ struct Project {
     double display_scale = 2.0;
     bool solar_system = false;
     std::optional<ExperimentRun> experiment;
+    SimulationUnits units = SimulationUnits::Teaching;
+    double epoch_jd = 2451545.0;
+    bool flexible_catalog = false;
 };
 
 Project read_project(std::istream& input);

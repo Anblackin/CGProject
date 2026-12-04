@@ -10,6 +10,7 @@ OrbitPrediction predict_orbit(Simulation& simulation,double duration,int samples
     if(!std::isfinite(duration)||duration<=0||duration>100||start.time+duration>100000||samples<2||samples>256)
         throw std::invalid_argument("Prediction duration must be (0,100], with 2..256 samples");
     OrbitPrediction result;
+    const double gravity=simulation.gravitational_constant();
     for(const auto& b:start.bodies)result.trails.push_back({b.id,{b.position}});
     struct PairState {double closest=1e300,time=0,radial=0;bool initialized=false,escaped=false;};
     std::map<std::pair<std::string,std::string>,PairState> pairs;
@@ -28,20 +29,23 @@ OrbitPrediction predict_orbit(Simulation& simulation,double duration,int samples
         const auto primary=std::max_element(frame.bodies.begin(),frame.bodies.end(),[](const auto& a,const auto& b){return a.mass<b.mass;});
         for(std::size_t a=0;a<frame.bodies.size();++a)for(std::size_t b=a+1;b<frame.bodies.size();++b) {
             const auto& x=frame.bodies[a];const auto& y=frame.bodies[b];
-            const double dx=y.position.x-x.position.x,dy=y.position.y-x.position.y;
-            const double vx=y.velocity.x-x.velocity.x,vy=y.velocity.y-x.velocity.y;
-            const double radius=std::hypot(dx,dy),radial=dx*vx+dy*vy;
+            const double dx=y.position.x-x.position.x,dy=y.position.y-x.position.y,dz=y.position.z-x.position.z;
+            const double vx=y.velocity.x-x.velocity.x,vy=y.velocity.y-x.velocity.y,vz=y.velocity.z-x.velocity.z;
+            const double radius=std::hypot(dx,dy,dz),radial=dx*vx+dy*vy+dz*vz;
             auto& state=pairs[{x.id,y.id}];
             if(radius<state.closest){state.closest=radius;state.time=target;}
-            if(primary!=frame.bodies.end() && (x.id==primary->id||y.id==primary->id)) {
-                const auto& orbit=x.id==primary->id?y:x;
+            const bool x_orbits_y=x.parent_id==y.id || (x.parent_id.empty() && y.parent_id!=x.id && y.id==primary->id);
+            const bool y_orbits_x=y.parent_id==x.id || (y.parent_id.empty() && x.parent_id!=y.id && x.id==primary->id);
+            if(x_orbits_y || y_orbits_x) {
+                const auto& orbit=x_orbits_y?x:y;
+                const auto& parent=x_orbits_y?y:x;
                 if(state.initialized && state.radial<0 && radial>=0)
-                    result.events.push_back({OrbitEventKind::Periapsis,target,radius,orbit.id,primary->id});
+                    result.events.push_back({OrbitEventKind::Periapsis,target,radius,orbit.id,parent.id});
                 if(state.initialized && state.radial>0 && radial<=0)
-                    result.events.push_back({OrbitEventKind::Apoapsis,target,radius,orbit.id,primary->id});
-                const double energy=.5*(vx*vx+vy*vy)-(x.mass+y.mass)/std::max(radius,1e-15);
+                    result.events.push_back({OrbitEventKind::Apoapsis,target,radius,orbit.id,parent.id});
+                const double energy=.5*(vx*vx+vy*vy+vz*vz)-gravity*(x.mass+y.mass)/std::max(radius,1e-15);
                 if(!state.escaped && energy>0 && radial>0) {
-                    result.events.push_back({OrbitEventKind::Escape,target,radius,orbit.id,primary->id});state.escaped=true;
+                    result.events.push_back({OrbitEventKind::Escape,target,radius,orbit.id,parent.id});state.escaped=true;
                 }
             }
             state.radial=radial;state.initialized=true;

@@ -37,7 +37,7 @@ public:
     void advance(double real_seconds);
     void step(double simulated_seconds);
     void seek(double simulated_time);
-    void apply_impulse(const std::string& body,Vec2 delta);
+    void apply_impulse(const std::string& body,WorldVec3 delta);
     OrbitPrediction predict(double duration,int samples=128,
                               std::optional<VelocityImpulse> pending=std::nullopt) const;
     Project project_for_save() const;

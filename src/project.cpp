@@ -7,17 +7,46 @@
 #include <cctype>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace planet_sandbox {
 namespace {
 
-Vec2 parse_vec2(const nlohmann::json& value) {
-    if (!value.is_array() || value.size() != 2) {
-        throw std::invalid_argument("Position and velocity must be [x, y] arrays");
+WorldVec3 parse_world_vector(const nlohmann::json& value, bool v2) {
+    if (!value.is_array() || (value.size() != 2 && (!v2 || value.size() != 3))) {
+        throw std::invalid_argument(v2 ? "World vectors must be [x, y] or [x, y, z] arrays" :
+                                         "World vectors must be [x, y] arrays in legacy projects");
     }
-    return {value.at(0).get<double>(), value.at(1).get<double>()};
+    return {value.at(0).get<double>(), value.at(1).get<double>(),
+            value.size() == 3 ? value.at(2).get<double>() : 0.0};
+}
+
+nlohmann::json write_world_vector(WorldVec3 value, bool v2) {
+    if (v2) return {value.x, value.y, value.z};
+    return {value.x, value.y};
+}
+
+bool requires_v2(const Project& project) {
+    if (project.units != SimulationUnits::Teaching || project.epoch_jd != 2451545.0 || project.flexible_catalog) {
+        return true;
+    }
+    for (const auto& body : project.bodies) {
+        if (body.position.z != 0.0 || body.velocity.z != 0.0 || !body.parent_id.empty() ||
+            body.physical_radius != 0.0 || body.rotation_period != 0.0 ||
+            body.axial_tilt_degrees != 0.0 || body.spin_phase_degrees != 0.0 ||
+            (!project.solar_system && body.display_radius != 0.0)) return true;
+    }
+    if (project.experiment) {
+        for (const auto& impulse : project.experiment->impulses) if (impulse.delta.z != 0.0) return true;
+    }
+    return false;
+}
+
+bool finite(WorldVec3 value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
 bool valid_color(const std::string& color) {
@@ -33,7 +62,17 @@ bool valid_color(const std::string& color) {
 Project read_project(std::istream& input) {
     nlohmann::json document;
     input >> document;
+    const auto schema = document.value("schema_version", nlohmann::json(1));
+    if (!schema.is_number_integer() || (schema != 1 && schema != 2)) {
+        throw std::invalid_argument("Unsupported project schema version");
+    }
+    const bool v2 = schema == 2;
     Project project;
+    const std::string units = document.value("units", "teaching");
+    if (units == "astronomical") project.units = SimulationUnits::Astronomical;
+    else if (units != "teaching") throw std::invalid_argument("Unknown simulation units: " + units);
+    project.epoch_jd = document.value("epoch_jd", project.epoch_jd);
+    project.flexible_catalog = document.value("flexible_catalog", false);
     const std::string type = document.value("type", "sandbox");
     if (type != "sandbox" && type != "solar-system") {
         throw std::invalid_argument("Unknown project type: " + type);
@@ -41,18 +80,26 @@ Project read_project(std::istream& input) {
     project.solar_system = type == "solar-system";
     project.view_extent = document.value("view_extent", 5.0);
     project.display_scale = document.value("display_scale", 2.0);
-    for (const auto& item : document.at("bodies")) {
+    const bool fixed_solar = project.solar_system && !project.flexible_catalog;
+    const auto& bodies = document.at("bodies");
+    if (!bodies.is_array()) throw std::invalid_argument("Project bodies must be an array");
+    for (const auto& item : bodies) {
         BodySpec body;
         body.id = item.at("id").get<std::string>();
         body.name = item.value("name", body.id);
         body.mass = item.at("mass").get<double>();
         body.radius = item.at("radius").get<double>();
-        body.position = parse_vec2(item.at("position"));
-        body.velocity = parse_vec2(item.at("velocity"));
-        if (project.solar_system) {
-            body.kind = parse_body_kind(item.at("kind").get<std::string>());
+        body.position = parse_world_vector(item.at("position"), v2);
+        body.velocity = parse_world_vector(item.at("velocity"), v2);
+        body.parent_id = item.value("parent_id", "");
+        body.physical_radius = item.value("physical_radius", 0.0);
+        body.rotation_period = item.value("rotation_period", 0.0);
+        body.axial_tilt_degrees = item.value("axial_tilt_degrees", 0.0);
+        body.spin_phase_degrees = item.value("spin_phase_degrees", 0.0);
+        body.display_radius = fixed_solar ? item.at("display_radius").get<double>() : item.value("display_radius", 0.0);
+        if (project.solar_system || project.flexible_catalog) {
+            body.kind = parse_body_kind(fixed_solar ? item.at("kind").get<std::string>() : item.value("kind", "custom"));
             body.design = baseline_design(body.kind);
-            body.display_radius = item.at("display_radius").get<double>();
             if (item.contains("overrides")) {
                 const auto& design = item.at("overrides");
                 if (design.contains("sculpt_visible")) {
@@ -106,10 +153,14 @@ Project read_project(std::istream& input) {
     }
     if(document.contains("experiment")) {
         const auto& run=document.at("experiment");ExperimentRun experiment;
-        experiment.version=run.at("version").get<int>();
+        const auto& version = run.at("version");
+        if (!version.is_number_integer() || version != 1) throw std::invalid_argument("Unsupported experiment version");
         experiment.playhead=run.at("playhead").get<double>();
-        for(const auto& item:run.at("impulses"))
-            experiment.impulses.push_back({item.at("time").get<double>(),item.at("body").get<std::string>(),parse_vec2(item.at("delta"))});
+        const auto& impulses = run.at("impulses");
+        if (!impulses.is_array()) throw std::invalid_argument("Experiment impulses must be an array");
+        for(const auto& item:impulses)
+            experiment.impulses.push_back({item.at("time").get<double>(),item.at("body").get<std::string>(),
+                                           parse_world_vector(item.at("delta"), v2)});
         project.experiment=std::move(experiment);
     }
     validate_project(project);
@@ -118,27 +169,42 @@ Project read_project(std::istream& input) {
 
 void write_project(std::ostream& output, const Project& project) {
     validate_project(project);
+    const bool v2 = requires_v2(project);
     nlohmann::json document = {
         {"type", project.solar_system ? "solar-system" : "sandbox"},
         {"view_extent", project.view_extent},
         {"display_scale", project.display_scale},
         {"bodies", nlohmann::json::array()}
     };
+    if (v2) {
+        document["schema_version"] = 2;
+        document["units"] = project.units == SimulationUnits::Astronomical ? "astronomical" : "teaching";
+        document["epoch_jd"] = project.epoch_jd;
+        document["flexible_catalog"] = project.flexible_catalog;
+    }
     for (const auto& body : project.bodies) {
         const auto& a = body.appearance;
         nlohmann::json item = {
             {"id", body.id}, {"name", body.name}, {"mass", body.mass}, {"radius", body.radius},
-            {"position", {body.position.x, body.position.y}},
-            {"velocity", {body.velocity.x, body.velocity.y}}
+            {"position", write_world_vector(body.position, v2)},
+            {"velocity", write_world_vector(body.velocity, v2)}
         };
-        if (!project.solar_system) {
+        if (v2) {
+            if (!body.parent_id.empty()) item["parent_id"] = body.parent_id;
+            if (body.physical_radius != 0.0) item["physical_radius"] = body.physical_radius;
+            if (body.rotation_period != 0.0) item["rotation_period"] = body.rotation_period;
+            if (body.axial_tilt_degrees != 0.0) item["axial_tilt_degrees"] = body.axial_tilt_degrees;
+            if (body.spin_phase_degrees != 0.0) item["spin_phase_degrees"] = body.spin_phase_degrees;
+            if (body.display_radius != 0.0) item["display_radius"] = body.display_radius;
+        }
+        if (!project.solar_system || body.kind == BodyKind::Custom) {
             item["appearance"] = {
                 {"seed", a.seed}, {"primary", a.primary}, {"secondary", a.secondary},
                 {"bands", a.bands}, {"terrain", a.terrain}, {"clouds", a.clouds},
                 {"ring_width", a.ring_width}
             };
         }
-        if (project.solar_system) {
+        if (project.solar_system || project.flexible_catalog) {
             item["kind"] = body_kind_id(body.kind);
             item["display_radius"] = body.display_radius;
             item["overrides"] = {
@@ -180,21 +246,26 @@ void write_project(std::ostream& output, const Project& project) {
         const auto& run=*project.experiment;
         document["experiment"]={{"version",run.version},{"playhead",run.playhead},{"impulses",nlohmann::json::array()}};
         for(const auto& impulse:run.impulses)
-            document["experiment"]["impulses"].push_back({{"time",impulse.time},{"body",impulse.body},{"delta",{impulse.delta.x,impulse.delta.y}}});
+            document["experiment"]["impulses"].push_back({{"time",impulse.time},{"body",impulse.body},
+                {"delta",write_world_vector(impulse.delta,v2)}});
     }
     output << document.dump(2) << '\n';
     if (!output) throw std::runtime_error("Could not write project JSON");
 }
 
 void validate_project(const Project& project) {
-    if (project.bodies.empty() || project.bodies.size() > 32) {
-        throw std::invalid_argument("Project must contain between 1 and 32 bodies");
+    const std::size_t max_bodies = project.flexible_catalog ? 64 : 32;
+    if (project.bodies.empty() || project.bodies.size() > max_bodies) {
+        throw std::invalid_argument("Project must contain between 1 and " + std::to_string(max_bodies) + " bodies");
     }
+    if (project.units != SimulationUnits::Teaching && project.units != SimulationUnits::Astronomical) {
+        throw std::invalid_argument("Unknown simulation units");
+    }
+    if (!std::isfinite(project.epoch_jd)) throw std::invalid_argument("Epoch must be finite");
     if (!std::isfinite(project.view_extent) || project.view_extent <= 0 ||
         !std::isfinite(project.display_scale) || project.display_scale <= 0) {
         throw std::invalid_argument("View extent and display scale must be positive finite numbers");
     }
-    std::set<std::string> ids;
     if(project.experiment) {
         const auto& run=*project.experiment;
         if(run.version!=1||!std::isfinite(run.playhead)||run.playhead<0||run.playhead>100000||run.impulses.empty()||run.impulses.size()>1024)
@@ -202,27 +273,44 @@ void validate_project(const Project& project) {
         double previous=0;
         for(const auto& impulse:run.impulses) {
             if(!std::isfinite(impulse.time)||impulse.time<previous||impulse.time>100000||
-               !std::isfinite(impulse.delta.x)||!std::isfinite(impulse.delta.y)||std::hypot(impulse.delta.x,impulse.delta.y)>10000||
+               !finite(impulse.delta)||std::hypot(impulse.delta.x,impulse.delta.y,impulse.delta.z)>10000||
                std::none_of(project.bodies.begin(),project.bodies.end(),[&](const auto& b){return b.id==impulse.body;}))
                 throw std::invalid_argument("Invalid experiment impulse");
             previous=impulse.time;
         }
     }
-    if (project.solar_system && project.bodies.size() != 9) {
+    const bool fixed_solar = project.solar_system && !project.flexible_catalog;
+    if (fixed_solar && project.bodies.size() != 9) {
         throw std::invalid_argument("Solar system must contain the Sun and eight planets");
     }
+    std::map<std::string, std::string> parents;
     for (std::size_t index = 0; index < project.bodies.size(); ++index) {
         const auto& body = project.bodies[index];
-        if (body.id.empty() || body.name.empty() || !ids.insert(body.id).second) {
+        if (body.id.empty() || body.id.find('\0') != std::string::npos || body.name.empty() ||
+            !parents.emplace(body.id, body.parent_id).second) {
             throw std::invalid_argument("Body IDs must be unique and names cannot be empty");
         }
         if (!std::isfinite(body.mass) || body.mass <= 0 || !std::isfinite(body.radius) || body.radius <= 0 ||
-            !std::isfinite(body.position.x) || !std::isfinite(body.position.y) ||
-            !std::isfinite(body.velocity.x) || !std::isfinite(body.velocity.y)) {
+            !finite(body.position) || !finite(body.velocity)) {
             throw std::invalid_argument("Body mass and radius must be positive; state must be finite");
         }
-        if (project.solar_system) {
+        if (!std::isfinite(body.physical_radius) || body.physical_radius < 0.0 ||
+            !std::isfinite(body.display_radius) || body.display_radius < 0.0 ||
+            !std::isfinite(body.rotation_period) || !std::isfinite(body.axial_tilt_degrees) ||
+            std::abs(body.axial_tilt_degrees) > 180.0 || !std::isfinite(body.spin_phase_degrees)) {
+            throw std::invalid_argument("Invalid body radius or rotation controls");
+        }
+        if (fixed_solar) {
             const BodyKind expected = solar_body_kind(index);
+            if (body.kind != expected || body.id != body_kind_id(expected) || body.name != solar_body_name(index) ||
+                body.display_radius <= 0.0) {
+                throw std::invalid_argument("Invalid fixed body identity or display radius");
+            }
+        }
+        if (project.solar_system || project.flexible_catalog) {
+            if (body.kind != BodyKind::Custom && std::string(body_kind_id(body.kind)) == "custom") {
+                throw std::invalid_argument("Unknown body kind");
+            }
             const DesignOverrides& d = body.design;
             const auto valid_sculpt_map = [](const std::vector<float>& map) {
                 if (map.empty()) return true;
@@ -237,10 +325,7 @@ void validate_project(const Project& project) {
                 }
                 return true;
             };
-            if (body.kind != expected || body.id != body_kind_id(expected) ||
-                body.name != solar_body_name(index) ||
-                !std::isfinite(body.display_radius) || body.display_radius <= 0.0 ||
-                !valid_sculpt_map(d.sculpt_visible) || !valid_sculpt_map(d.sculpt_radar) ||
+            if (!valid_sculpt_map(d.sculpt_visible) || !valid_sculpt_map(d.sculpt_radar) ||
                 (body.kind != BodyKind::Venus && !d.sculpt_radar.empty()) ||
                 !std::isfinite(d.relief) || d.relief < 0.0 || d.relief > 4.0 ||
                 !std::isfinite(d.crater_depth) || d.crater_depth < 0.0 || d.crater_depth > 3.0 ||
@@ -272,7 +357,7 @@ void validate_project(const Project& project) {
                 !std::isfinite(d.storm_latitude) || d.storm_latitude < 0.08 || d.storm_latitude > 0.92 ||
                 !std::isfinite(d.storm_aspect) || d.storm_aspect < 0.5 || d.storm_aspect > 2.0 ||
                 !std::isfinite(d.storm_influence) || d.storm_influence < 0.0 || d.storm_influence > 0.25) {
-                throw std::invalid_argument("Invalid fixed body identity or design override");
+                throw std::invalid_argument("Invalid body design override");
             }
         }
         const auto& a = body.appearance;
@@ -282,6 +367,16 @@ void validate_project(const Project& project) {
             !std::isfinite(a.clouds) || a.clouds < 0 || a.clouds > 1 ||
             !std::isfinite(a.ring_width) || a.ring_width < 0 || a.ring_width > 2) {
             throw std::invalid_argument("Appearance values are outside supported ranges");
+        }
+    }
+    for (const auto& body : project.bodies) {
+        std::set<std::string> seen{body.id};
+        std::string parent = body.parent_id;
+        while (!parent.empty()) {
+            if (!seen.insert(parent).second) throw std::invalid_argument("Body parent graph contains a cycle");
+            const auto found = parents.find(parent);
+            if (found == parents.end()) throw std::invalid_argument("Unknown body parent: " + parent);
+            parent = found->second;
         }
     }
 }

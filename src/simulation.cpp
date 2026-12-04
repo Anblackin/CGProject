@@ -1,4 +1,5 @@
 #include "planet_sandbox/simulation.h"
+#include "planet_sandbox/celestial_dynamics.h"
 #include "planet_sandbox/solar_system.h"
 
 extern "C" {
@@ -15,6 +16,7 @@ extern "C" {
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 
 namespace planet_sandbox {
@@ -23,7 +25,7 @@ struct Simulation::Impl {
     reb_simulation* simulation = nullptr;
     std::vector<CollisionEvent> events;
     std::vector<BodyTrail> trails;
-    std::vector<std::string> identity_names;
+    std::map<std::string, std::string> registered_bodies;
 
     ~Impl() { reb_simulation_free(simulation); }
 
@@ -35,6 +37,12 @@ struct Simulation::Impl {
         const auto& b = simulation->particles[second];
         const std::string a_id = a.name ? a.name : "";
         const std::string b_id = b.name ? b.name : "";
+        const auto identity_a = self->registered_bodies.find(a_id);
+        const auto identity_b = self->registered_bodies.find(b_id);
+        if (identity_a == self->registered_bodies.end() || identity_b == self->registered_bodies.end() || a_id == b_id) {
+            simulation->status = REB_STATUS_GENERIC_ERROR;
+            return REB_COLLISION_RESOLVE_OUTCOME_REMOVE_NONE;
+        }
         const auto catalog_rank = [](const std::string& id) {
             for (std::size_t i = 0; i < 9; ++i) {
                 if (id == body_kind_id(solar_body_kind(i))) return static_cast<int>(i);
@@ -48,23 +56,26 @@ struct Simulation::Impl {
         const std::string absorbed = second_wins ? a_id : b_id;
         self->events.push_back({simulation->t, survivor, absorbed});
         const auto outcome = reb_collision_resolve_merge(simulation, collision);
-        if (second_wins) {
-            const auto found = std::find(self->identity_names.begin(), self->identity_names.end(), survivor);
-            if (found != self->identity_names.end()) reb_particle_set_name(&simulation->particles[first],found->c_str());
-        }
+        if (second_wins) reb_particle_set_name(&simulation->particles[first], identity_b->first.c_str());
         return outcome;
+    }
+
+    const std::map<std::string, std::string>::value_type& identity(const reb_particle& particle) const {
+        const auto found = particle.name ? registered_bodies.find(particle.name) : registered_bodies.end();
+        if (found == registered_bodies.end()) throw std::runtime_error("REBOUND lost a registered body identity");
+        return *found;
     }
 
     void record_positions() {
         for (std::size_t i = 0; i < simulation->N; ++i) {
             const auto& particle = simulation->particles[i];
-            const std::string id = particle.name ? particle.name : "";
+            const auto& id = identity(particle).first;
             auto found = std::find_if(trails.begin(), trails.end(), [&](const BodyTrail& trail) { return trail.id == id; });
             if (found == trails.end()) {
                 trails.push_back({id, {}});
                 found = trails.end() - 1;
             }
-            found->points.push_back({particle.x, particle.y});
+            found->points.push_back({particle.x, particle.y, particle.z});
             if (found->points.size() > 1024) found->points.erase(found->points.begin());
         }
     }
@@ -76,25 +87,25 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
     if (!impl_->simulation) throw std::runtime_error("Could not initialize REBOUND");
     auto* simulation = impl_->simulation;
     simulation->extras = impl_.get();
-    simulation->G = 1.0;
+    simulation->G = planet_sandbox::gravitational_constant(project);
     simulation->dt = 0.001;
     simulation->rand_seed=0x504c414eU; // fixed collision-order stream; preserved by checkpoints
     reb_simulation_set_integrator(simulation, "ias15");
     simulation->collision = reb_simulation::REB_COLLISION_LINE;
     simulation->collision_resolve = &Impl::merge_collision;
-    impl_->identity_names.reserve(project.bodies.size());
-    for (const auto& body : project.bodies) impl_->identity_names.push_back(body.id);
     for (const auto& body : project.bodies) {
+        impl_->registered_bodies.emplace(body.id, body.parent_id);
         reb_particle particle{};
         particle.x = body.position.x;
         particle.y = body.position.y;
+        particle.z = body.position.z;
         particle.vx = body.velocity.x;
         particle.vy = body.velocity.y;
+        particle.vz = body.velocity.z;
         particle.m = body.mass;
         particle.r = body.radius;
-        const std::size_t index = static_cast<std::size_t>(&body - project.bodies.data());
         reb_simulation_add(simulation, particle);
-        reb_particle_set_name(&simulation->particles[simulation->N-1],impl_->identity_names[index].c_str());
+        reb_particle_set_name(&simulation->particles[simulation->N - 1], body.id.c_str());
     }
     bool merged = true;
     while (merged) {
@@ -105,12 +116,14 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
                 const auto& b = simulation->particles[j];
                 const double dx = a.x - b.x;
                 const double dy = a.y - b.y;
-                if (dx * dx + dy * dy <= (a.r + b.r) * (a.r + b.r)) {
+                const double dz = a.z - b.z;
+                if (std::hypot(dx, dy, dz) <= a.r + b.r) {
                     reb_collision collision{};
                     collision.p1 = i;
                     collision.p2 = j;
-                    Impl::merge_collision(simulation, collision);
-                    if (reb_simulation_remove_particle(simulation, j) != 0) {
+                    const auto result = Impl::merge_collision(simulation, collision);
+                    if (result != REB_COLLISION_RESOLVE_OUTCOME_REMOVE_P2 ||
+                        reb_simulation_remove_particle(simulation, j) != 0) {
                         throw std::runtime_error("Could not remove merged particle");
                     }
                     merged = true;
@@ -135,20 +148,32 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     // represents an incomplete checkpoint and must not be silently accepted.
     if((int(warnings)&~int(REB_BINARYDATA_WARNING_POINTERS))!=0)
         throw std::runtime_error("REBOUND could not copy a complete checkpoint");
-    copy->events=impl_->events;copy->trails=impl_->trails;copy->identity_names=impl_->identity_names;
+    copy->events=impl_->events;copy->trails=impl_->trails;copy->registered_bodies=impl_->registered_bodies;
+    if (copy->simulation->N != impl_->simulation->N) throw std::runtime_error("REBOUND checkpoint lost particles");
+    for (std::size_t index = 0; index < copy->simulation->N; ++index) {
+        if (copy->identity(copy->simulation->particles[index]).first !=
+            impl_->identity(impl_->simulation->particles[index]).first) {
+            throw std::runtime_error("REBOUND checkpoint changed a body identity");
+        }
+    }
     copy->simulation->extras=copy.get();
     copy->simulation->collision_resolve=&Impl::merge_collision;
     return std::unique_ptr<Simulation>(new Simulation(std::move(copy)));
 }
 
-void Simulation::apply_impulse(const std::string& body,Vec2 delta) {
-    if(!std::isfinite(delta.x)||!std::isfinite(delta.y)||std::hypot(delta.x,delta.y)>10000)
+double Simulation::gravitational_constant() const {
+    return impl_->simulation->G;
+}
+
+void Simulation::apply_impulse(const std::string& body,WorldVec3 delta) {
+    if(!std::isfinite(delta.x)||!std::isfinite(delta.y)||!std::isfinite(delta.z)||
+       std::hypot(delta.x,delta.y,delta.z)>10000)
         throw std::invalid_argument("Velocity change must be finite and at most 10000 simulation units");
     auto* sim=impl_->simulation;
     for(std::size_t i=0;i<sim->N;++i) {
         auto& particle=sim->particles[i];
         if(particle.name && body==particle.name) {
-            particle.vx+=delta.x;particle.vy+=delta.y;
+            particle.vx+=delta.x;particle.vy+=delta.y;particle.vz+=delta.z;
             reb_simulation_set_integrator(sim,"ias15");
             sim->dt=.001;
             return;
@@ -184,8 +209,9 @@ SceneSnapshot Simulation::snapshot() const {
     snapshot.trails = impl_->trails;
     for (std::size_t i = 0; i < impl_->simulation->N; ++i) {
         const reb_particle& particle = impl_->simulation->particles[i];
-        snapshot.bodies.push_back({particle.name ? particle.name : "", {particle.x, particle.y},
-                                   {particle.vx, particle.vy}, particle.m, particle.r});
+        const auto& identity = impl_->identity(particle);
+        snapshot.bodies.push_back({identity.first, {particle.x, particle.y, particle.z},
+                                   {particle.vx, particle.vy, particle.vz}, particle.m, particle.r, identity.second});
     }
     return snapshot;
 }

@@ -8,6 +8,8 @@
 namespace planet_sandbox {
 
 Project make_solar_system_project();
+// Approximate astronomical model in AU, days and solar masses.
+Project make_physical_solar_system_project(bool satellites = true);
 BodyKind solar_body_kind(std::size_t index);
 const char* solar_body_name(std::size_t index);
 const char* body_kind_id(BodyKind kind);

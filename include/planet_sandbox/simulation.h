@@ -10,10 +10,11 @@ namespace planet_sandbox {
 
 struct BodyState {
     std::string id;
-    Vec2 position;
-    Vec2 velocity;
+    WorldVec3 position;
+    WorldVec3 velocity;
     double mass = 0.0;
     double radius = 0.0;
+    std::string parent_id;
 };
 
 struct CollisionEvent {
@@ -24,7 +25,7 @@ struct CollisionEvent {
 
 struct BodyTrail {
     std::string id;
-    std::vector<Vec2> points;
+    std::vector<WorldVec3> points;
 };
 
 struct SceneSnapshot {
@@ -45,7 +46,8 @@ public:
     void advance_to(double time);
     SceneSnapshot snapshot() const;
     std::unique_ptr<Simulation> clone() const;
-    void apply_impulse(const std::string& body, Vec2 delta);
+    void apply_impulse(const std::string& body, WorldVec3 delta);
+    double gravitational_constant() const;
 
 private:
     struct Impl;
