@@ -746,6 +746,13 @@ void edit_motion(StudioState& state) {
 }
 
 std::string scene_body_label(const BodySpec& body) { return body.name; }
+bool body_matches_search(const BodySpec& body,const char* filter) {
+    const auto contains=[&](const std::string& value) {
+        return std::search(value.begin(),value.end(),filter,filter+std::strlen(filter),
+            [](unsigned char a,unsigned char b){return std::tolower(a)==std::tolower(b);})!=value.end();
+    };
+    return !*filter || contains(body.name) || contains(body.id);
+}
 void draw_featured_story(StudioState& state,const char* id,const char* title,const char* subtitle,int illustration) {
     const auto a=ImGui::GetCursorScreenPos();
     const float width=ImGui::GetContentRegionAvail().x;
@@ -808,8 +815,7 @@ void draw_sidebar(StudioState& state,float width) {
     }else {
     for(std::size_t i=0;i<state.session.project().bodies.size();++i) {
         const auto& body=state.session.project().bodies[i];const auto name=scene_body_label(body);
-        const std::string filter=state.body_filter.data();
-        if(!filter.empty()&&body.name.find(filter)==std::string::npos&&name.find(filter)==std::string::npos&&body.id.find(filter)==std::string::npos)continue;
+        if(!body_matches_search(body,state.body_filter.data()))continue;
         std::string visible=compact?body.name.substr(0,2):name;
         if(!compact)std::transform(visible.begin(),visible.end(),visible.begin(),[](unsigned char c){return char(std::toupper(c));});
         const std::string label=visible+"###"+body.name+"##"+body.id;
@@ -1049,7 +1055,7 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
                             state.demos.active() == DemoPreset::Collision;
     const bool switched_stage = simulating != state.inspector_was_simulating;
     if(switched_stage && state.inspector_tab_request<0 && !state.select_pixel_tab)
-        state.inspector_tab_request=0;
+        state.inspector_tab_request=state.workspace==StudioWorkspace::Experiment?1:0;
     state.inspector_was_simulating = simulating;
     ImGui::TextUnformatted(simulating ? "SIMULATION" : "PLANET DESIGN");
     ImGui::Separator();
@@ -1140,6 +1146,9 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
         }
         if (ImGui::BeginTabItem("Pixel", nullptr,
                                 (state.select_pixel_tab||state.inspector_tab_request==2) ? ImGuiTabItemFlags_SetSelected : 0)) {
+          // SetSelected takes effect on the next tab-bar layout. The old Pixel
+          // tab can still be submitted while a workspace requests another tab.
+          if(state.inspector_tab_request!=0 && state.inspector_tab_request!=1) {
             state.pixel_tab_active = true;
             // Entering Pixel selects the tool its instructions describe. Do this only
             // on entry, so disabling Inspect or resetting the view remains effective.
@@ -1149,6 +1158,7 @@ void draw_inspector(StudioState& state, const RenderFrame& frame, float width) {
                 state.sculpt_stroke.end();
             }
             draw_pixel_inspector(state, frame);
+          }
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
@@ -1259,17 +1269,28 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     float image_fit=std::min(display.x/frame.image.width,display.y/frame.image.height);
     ImVec2 texture_size(frame.image.width*image_fit,frame.image.height*image_fit);
     ImVec2 texture_origin={(display.x-texture_size.x)*.5f,(display.y-texture_size.y)*.5f};
-    ImGui::SetCursorScreenPos({layout.navigation_width+40,84});
+    const float toolbar_left=layout.navigation_width+40;
+    const float toolbar_right=display.x-layout.inspector_width-36;
+    ImGui::SetCursorScreenPos({toolbar_left,84});
+    const float toolbar_indent=toolbar_left-ImGui::GetWindowPos().x-ImGui::GetStyle().WindowPadding.x;
+    ImGui::Indent(toolbar_indent);
     ImGui::BeginGroup();ImGui::PushItemWidth(std::max(100.f,layout.scene_width*.5f));
+    const auto continue_row=[&](float item_width) {
+        if(ImGui::GetItemRectMax().x+ImGui::GetStyle().ItemSpacing.x+item_width<=toolbar_right)
+            ImGui::SameLine();
+    };
+    const auto button_width=[](const char* label) {
+        return ImGui::CalcTextSize(label).x+2*ImGui::GetStyle().FramePadding.x;
+    };
     const SceneSnapshot& snapshot = input.snapshot;
     ImGui::BeginDisabled(state.camera_transition.has_value());
     if (ImGui::Button("Reset view")) {
         reset_studio_view(state);
     }
-    ImGui::SameLine();
     if (state.session.project().solar_system && state.session.project().bodies[state.selected].kind!=BodyKind::Custom && state.session.mode() == SessionMode::Design &&
         state.demos.active() != DemoPreset::Collision) {
         const bool leaving = state.design_view || state.demos.active() != DemoPreset::None;
+        continue_row(button_width(leaving?"Back to system":"Design selected"));
         if (ImGui::Button(leaving ? "Back to system" : "Design selected")) {
             if (leaving) {
                 return_studio_overview(state);
@@ -1283,17 +1304,18 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
                                          [&](const auto& body) { return body.id == selected_id; });
         ImGui::BeginDisabled(!present);
         const bool simulation = state.session.mode() == SessionMode::Simulate;
+        continue_row(button_width(simulation?"Follow selected":"Focus selected"));
         if (ImGui::Button(simulation ? "Follow selected" : "Focus selected")) focus_studio_selected(state);
         if (!present) ImGui::SetItemTooltip("Select a planet that is active in this snapshot.");
         ImGui::EndDisabled();
         if (!state.simulation_follow_id.empty()) {
-            ImGui::SameLine();
+            continue_row(button_width("Back to system"));
             if (ImGui::Button("Back to system")) return_studio_overview(state);
         }
     }
     if(state.workspace==StudioWorkspace::Explore && !state.design_view &&
        effective_studio_workspace(state)!=StudioWorkspace::Analyze) {
-        ImGui::SameLine();
+        continue_row(button_width("Details"));
         if(ImGui::Button("Details"))state.inspector_open=!state.inspector_open;
     }
     if(effective_studio_workspace(state)==StudioWorkspace::Analyze) {
@@ -1312,7 +1334,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         }
     }
     if (!state.compare_modes) {
-        ImGui::SameLine();
+        continue_row(ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize("Inspect").x);
         if (ImGui::Checkbox("Inspect", &state.inspect_pixel)) {
             state.selected_pixel_x = state.selected_pixel_y = -1;
             state.sculpt_stroke.end();
@@ -1323,12 +1345,6 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
         const auto previous_left = state.compare_left;
         const auto previous_right = state.compare_right;
         sampling_combo("Left", state.compare_left);
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        auto continue_row = [&](float width) {
-            const float remaining = ImGui::GetContentRegionAvail().x -
-                (ImGui::GetItemRectMax().x - ImGui::GetCursorScreenPos().x);
-            if (remaining >= gap + width) ImGui::SameLine();
-        };
         continue_row(120 + ImGui::CalcTextSize("Right").x + ImGui::GetStyle().ItemInnerSpacing.x);
         sampling_combo("Right", state.compare_right);
         if (state.compare_left != previous_left || state.compare_right != previous_right)
@@ -1359,14 +1375,15 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     } else {
         for (SamplingMode mode : {SamplingMode::Single, SamplingMode::SSAA4,
                                   SamplingMode::MSAA4}) {
-            if (mode != SamplingMode::Single) ImGui::SameLine();
+            if (mode != SamplingMode::Single)
+                continue_row(ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize(sampling_name(mode)).x);
             if (ImGui::RadioButton(sampling_name(mode), state.render.sampling == mode)) {
                 state.render.sampling = mode;
             }
         }
     }
     }
-    ImGui::SameLine();
+    continue_row(button_width("View"));
     if(ImGui::Button("View"))ImGui::OpenPopup("##view-options");
     if(ImGui::BeginPopup("##view-options")) {
     ImGui::Checkbox("Orbit guides",&state.show_orbit_guides);
@@ -1390,7 +1407,7 @@ void draw_scene(StudioState& state, ImTextureID texture, const StudioRenderInput
     }    ImGui::EndPopup();
     }
     ImGui::EndDisabled();
-    ImGui::PopItemWidth();ImGui::EndGroup();
+    ImGui::PopItemWidth();ImGui::EndGroup();ImGui::Unindent(toolbar_indent);
     if(frame.panel_count>1 || state.inspect_pixel || state.pixel_tab_active) {
         const float left=layout.navigation_width+40;
         const float right=display.x-layout.inspector_width-36;

@@ -263,7 +263,7 @@ if(PLANET_BUILD_DESKTOP)
         src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_celestial.cpp src/studio_experiments.cpp src/studio_difference.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
         src/project_history.cpp src/project_recovery.cpp src/studio_document.cpp)
     target_link_libraries(planet_studio_support PUBLIC planet_core imgui Threads::Threads)
-    foreach(studio_test_name theme workspace shell orbit_guides)
+    foreach(studio_test_name theme workspace shell orbit_guides user_flow)
         add_executable(planet_studio_${studio_test_name}_tests tests/studio_${studio_test_name}_tests.cpp)
         if(studio_test_name STREQUAL "theme")
             target_sources(planet_studio_theme_tests PRIVATE src/studio_theme.cpp)
