@@ -28,6 +28,7 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
     add(config.width); add(config.height);
     add(config.filter_shading); add(config.preview_mesh); add(config.workers);add(config.true_scale);add(config.eclipses);add(config.tone_mapping);add(config.photographic);add(config.celestial_sky);add(config.exposure_ev);add(config.bloom);add(config.near_clip);add(config.temporal_view);
     add(config.impact_effects);
+    add(config.shadows);add(config.high_frequency);
     add(config.texture_filtering);
     add(config.adaptive_geometry);
     add(config.preview_light);add(config.light_azimuth);add(config.light_elevation);add(input.reference_project.has_value());
@@ -121,6 +122,7 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     add(state.render.sampling); add(state.compare_left); add(state.compare_right);
     add(input.config.width); add(input.config.height);
     add(input.config.impact_effects);
+    add(input.config.shadows);add(input.config.high_frequency);
     add(input.config.texture_filtering);
     add(input.config.adaptive_geometry);
     add(input.config.preview_light);add(input.config.light_azimuth);add(input.config.light_elevation);

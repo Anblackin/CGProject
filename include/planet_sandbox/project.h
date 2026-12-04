@@ -37,6 +37,12 @@ struct Appearance {
 
 enum class BodyKind { Custom, Sun, Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune };
 enum class SimulationUnits { Teaching, Astronomical };
+enum class IntegratorKind { IAS15, WHFast };
+struct IntegratorSettings {
+    IntegratorKind kind = IntegratorKind::IAS15;
+    double timestep = 0.5;
+    double tolerance = 1e-9;
+};
 
 struct DesignOverrides {
     std::vector<float> sculpt_visible;
@@ -88,6 +94,7 @@ struct BodySpec {
     double rotation_period = 0.0;  // Signed, in simulation time units. Zero uses the teaching spin.
     double axial_tilt_degrees = 0.0;
     double spin_phase_degrees = 0.0;
+    bool test_particle = false;
 };
 
 struct VelocityImpulse {
@@ -113,6 +120,9 @@ struct Project {
     // A positive duration selects a dated trajectory with a bounded playhead.
     double duration_days = 0.0;
     double gravitational_constant = 1.0;
+    IntegratorSettings integrator;
+    std::string mission_id;
+    double mission_playhead = 0.0;
 };
 
 Project read_project(std::istream& input);

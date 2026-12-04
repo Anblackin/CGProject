@@ -8,6 +8,8 @@
 
 天体模拟支持三维轨道和天文单位、月球与木星卫星、日食/卫星投影、曝光与方向星空。旧教学场景继续可用，操作与模型边界见 [三维天体模拟与光学](docs/CELESTIAL_SIMULATION.md)。
 
+实验场提供零质量探测器、轨道改变/火星接近/木星近掠任务、守恒诊断、IAS15 与 WHFast 对照，以及独立星历误差与实际光照因素解释。操作和复现方法见[实验任务与数值方法](docs/EXPERIMENT_METHODS.md)。
+
 当前实现包含三项反馈及后续修复：
 
 1. **真实像素过程记录。** 在 `Pixel → Details → Processing history` 中查看实际覆盖、深度测试、着色位置、透明混合和写入。各级手动展开，收起父层或更换目标时重置下级。
@@ -43,7 +45,7 @@ cmake --build build --config Release --parallel 6
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-桌面配置注册 22 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出，以及并行一致性、时间推进、实验回放/导出、三维轨道与食现象、HDR 与观看历史和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
+桌面配置注册 27 项测试，包括核心渲染、像素记录、共享边、MSAA 选点、行星外观、过滤与网格缓存、批量导出，以及并行一致性、时间推进、实验回放/导出、三维轨道与食现象、HDR 与观看历史和桌面状态/渲染/文档测试。构建目录与源码位置绑定；更换机器或源码目录后重新配置即可。
 
 构建完成后启动桌面端：
 
@@ -63,7 +65,7 @@ cmake --build build-headless --config Release --parallel 6
 ctest --test-dir build-headless -C Release --output-on-failure
 ```
 
-此配置注册 17 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
+此配置注册 21 项非桌面测试。下文导出命令也可将可执行程序所在的 `build` 改为 `build-headless`。已有依赖源码时可通过 CMake 的本地 FetchContent 源码配置复用；REBOUND 另支持 `REBOUND_SOURCE_DIR`，均须指向真实存在且版本兼容的源码目录。本说明不依赖开发者个人机器的路径或预览应用包。
 
 ## 命令行导出与离线采样对比
 

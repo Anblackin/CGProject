@@ -207,6 +207,7 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         finish_studio_storm_drag(state);state.canvas_tool=StudioCanvasTool::Sculpt;
         sync_name(state);
         if (state.recovery_writer) check_draft(state);
+        configure_studio_mission_view(state);
         state.notice = "Loaded";
         return true;
     } catch (const std::exception& error) { state.notice = error.what(); return false; }
@@ -275,6 +276,7 @@ bool restore_studio_draft(StudioState& state) {
     const bool changed_units=state.session.project().units!=candidate.project().units || state.session.project().flexible_catalog!=candidate.project().flexible_catalog;
     state.session=std::move(candidate);state.history=std::move(history);
     if(changed_units)reset_unit_view(state);
+    configure_studio_mission_view(state);
     edited(state);sync_name(state);
     state.checkpoint_document = state.protected_document = document;
     state.recovery_offer.reset();

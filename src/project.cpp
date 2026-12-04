@@ -1,6 +1,7 @@
 #include "planet_sandbox/project.h"
 #include "planet_sandbox/solar_system.h"
 #include "planet_sandbox/sculpt.h"
+#include "planet_sandbox/numerical_diagnostics.h"
 
 #include <nlohmann/json.hpp>
 
@@ -68,6 +69,16 @@ Project read_project(std::istream& input) {
     }
     const bool extended_schema = schema == 2;
     Project project;
+    if(document.contains("integrator")) {
+        const auto& settings=document.at("integrator");
+        const auto kind=settings.value("kind", "ias15");
+        if(kind=="whfast")project.integrator.kind=IntegratorKind::WHFast;
+        else if(kind!="ias15")throw std::invalid_argument("Unknown integrator: "+kind);
+        project.integrator.timestep=settings.value("timestep",project.integrator.timestep);
+        project.integrator.tolerance=settings.value("tolerance",project.integrator.tolerance);
+    }
+    project.mission_id=document.value("mission_id", "");
+    project.mission_playhead=document.value("mission_playhead", 0.0);
     project.duration_days = document.value("duration_days", 0.0);
     project.gravitational_constant = document.value("gravitational_constant", 1.0);
     if (extended_schema) {
@@ -96,6 +107,7 @@ Project read_project(std::istream& input) {
         body.id = item.at("id").get<std::string>();
         body.name = item.value("name", body.id);
         body.mass = item.at("mass").get<double>();
+        body.test_particle = item.value("test_particle", false);
         body.radius = item.at("radius").get<double>();
         body.position = parse_world_vector(item.at("position"));
         body.velocity = parse_world_vector(item.at("velocity"));
@@ -196,6 +208,12 @@ void write_project(std::ostream& output, const Project& project) {
         {"gravitational_constant", project.gravitational_constant},
         {"bodies", nlohmann::json::array()}
     };
+    document["integrator"]={{"kind",project.integrator.kind==IntegratorKind::WHFast?"whfast":"ias15"},
+                             {"timestep",project.integrator.timestep},{"tolerance",project.integrator.tolerance}};
+    if(!project.mission_id.empty()) {
+        document["mission_id"]=project.mission_id;
+        document["mission_playhead"]=project.mission_playhead;
+    }
     if (extended_schema) {
         document["schema_version"] = 2;
         document["units"] = project.units == SimulationUnits::Astronomical ? "astronomical" : "teaching";
@@ -209,6 +227,7 @@ void write_project(std::ostream& output, const Project& project) {
             {"position", write_world_vector(body.position, extended_schema)},
             {"velocity", write_world_vector(body.velocity, extended_schema)}
         };
+        if(body.test_particle)item["test_particle"]=true;
         if (extended_schema) {
             if (!body.parent_id.empty()) item["parent_id"] = body.parent_id;
             if (body.physical_radius != 0.0) item["physical_radius"] = body.physical_radius;
@@ -275,6 +294,15 @@ void write_project(std::ostream& output, const Project& project) {
 }
 
 void validate_project(const Project& project) {
+    if((project.integrator.kind!=IntegratorKind::IAS15&&project.integrator.kind!=IntegratorKind::WHFast)||
+       !std::isfinite(project.integrator.timestep)||project.integrator.timestep<=0||project.integrator.timestep>100000||
+       !std::isfinite(project.integrator.tolerance)||project.integrator.tolerance<=0||project.integrator.tolerance>.1)
+        throw std::invalid_argument("Invalid integrator timestep or tolerance");
+    if(!project.mission_id.empty()&&project.mission_id!="orbit-change"&&project.mission_id!="mars-approach"&&project.mission_id!="jupiter-flyby")
+        throw std::invalid_argument("Unknown experiment mission");
+    if(!std::isfinite(project.mission_playhead)||project.mission_playhead<0||project.mission_playhead>simulation_time_limit(project)||
+       (project.mission_id.empty()&&project.mission_playhead!=0))
+        throw std::invalid_argument("Invalid mission playhead");
     const std::size_t max_bodies = project.flexible_catalog ? 64 : 32;
     if (project.bodies.empty() || project.bodies.size() > max_bodies) {
         throw std::invalid_argument("Project must contain between 1 and " + std::to_string(max_bodies) + " bodies");
@@ -303,6 +331,9 @@ void validate_project(const Project& project) {
                std::none_of(project.bodies.begin(),project.bodies.end(),[&](const auto& b){return b.id==impulse.body;}))
                 throw std::invalid_argument("Invalid experiment impulse");
             previous=impulse.time;
+            if(!project.mission_id.empty() && std::none_of(project.bodies.begin(),project.bodies.end(),[&](const auto& b){
+                return b.id==impulse.body && b.test_particle;
+            }))throw std::invalid_argument("Mission velocity changes must target a probe");
         }
     }
     const bool fixed_solar = project.solar_system && !project.flexible_catalog;
@@ -316,9 +347,10 @@ void validate_project(const Project& project) {
             !parents.emplace(body.id, body.parent_id).second) {
             throw std::invalid_argument("Body IDs must be unique and names cannot be empty");
         }
-        if (!std::isfinite(body.mass) || body.mass <= 0 || !std::isfinite(body.radius) || body.radius <= 0 ||
+        if (!std::isfinite(body.mass) || body.mass < 0 || (body.mass==0&&!body.test_particle) ||
+            (body.test_particle&&body.mass!=0) || !std::isfinite(body.radius) || body.radius <= 0 ||
             !finite(body.position) || !finite(body.velocity)) {
-            throw std::invalid_argument("Body mass and radius must be positive; state must be finite");
+            throw std::invalid_argument("Bodies need positive mass or an explicit zero-mass probe; radius must be positive and state finite");
         }
         if (!std::isfinite(body.physical_radius) || body.physical_radius < 0.0 ||
             !std::isfinite(body.display_radius) || body.display_radius < 0.0 ||
@@ -396,6 +428,8 @@ void validate_project(const Project& project) {
             throw std::invalid_argument("Appearance values are outside supported ranges");
         }
     }
+    if(std::none_of(project.bodies.begin(),project.bodies.end(),[](const auto& body){return body.mass>0;}))
+        throw std::invalid_argument("At least one massive primary is required");
     for (const auto& body : project.bodies) {
         std::set<std::string> seen{body.id};
         std::string parent = body.parent_id;
@@ -406,6 +440,7 @@ void validate_project(const Project& project) {
             parent = found->second;
         }
     }
+    validate_whfast_configuration(project);
 }
 
 } // namespace planet_sandbox

@@ -12,11 +12,12 @@ namespace planet_sandbox {
 SandboxSession::SandboxSession(Project project) : project_(std::move(project)) {
     validate_project(project_);
     simulation_.reset(new Simulation(project_));
-    if(project_.experiment) {
-        const double time=project_.experiment->playhead;
+    if(project_.experiment || !project_.mission_id.empty()) {
+        const double time=project_.experiment?project_.experiment->playhead:project_.mission_playhead;
         mode_=SessionMode::Simulate;initialize_run();
         // Reject impossible future interventions before replacing a live document.
-        advance_to(std::max(time,project_.experiment->impulses.back().time));
+        advance_to(project_.experiment && !project_.experiment->impulses.empty()?
+            std::max(time,project_.experiment->impulses.back().time):time);
         observed_events_.clear();seek(time);
     }
 }
@@ -39,7 +40,7 @@ void SandboxSession::record_events() {
 void SandboxSession::replace_project(Project project) {
     if (mode_ != SessionMode::Design) throw std::logic_error("Return to Design before editing");
     validate_project(project);
-    if(project.experiment) {
+    if(project.experiment || !project.mission_id.empty()) {
         const auto revision=project_revision_;
         SandboxSession candidate(std::move(project));
         *this=std::move(candidate);project_revision_=revision+1;return;
@@ -149,6 +150,7 @@ void SandboxSession::begin_simulation() {
 void SandboxSession::return_to_design() {
     pending_time_=0;
     if(project_.experiment){project_.experiment.reset();++project_revision_;}
+    if(project_.mission_playhead!=0){project_.mission_playhead=0;++project_revision_;}
     checkpoints_.clear();next_impulse_=0;
     simulation_ = std::make_unique<Simulation>(project_);
     reference_simulation_.reset();
@@ -268,10 +270,14 @@ void SandboxSession::advance_to(double time) {
     });
     if(!cached)store_checkpoint();
     record_events();
+    checkpoint_experiment();
 }
 
 void SandboxSession::apply_impulse(const std::string& body,WorldVec3 delta) {
     if(mode_!=SessionMode::Simulate||playing_)throw std::logic_error("Pause simulation before changing velocity");
+    if(!project_.mission_id.empty() && std::none_of(project_.bodies.begin(),project_.bodies.end(),[&](const auto& b){
+        return b.id==body&&b.test_particle;
+    }))throw std::invalid_argument("Mission velocity changes must target a probe");
     if(delta.x==0 && delta.y==0 && delta.z==0)return;
     auto next=simulation_->clone();next->apply_impulse(body,delta); // validate before modifying branch
     const double time=simulation_->snapshot().time;
@@ -300,7 +306,7 @@ OrbitPredictionInput SandboxSession::prediction_input(std::optional<VelocityImpu
 }
 
 bool SandboxSession::undo_impulse() {
-    if(mode_!=SessionMode::Simulate||playing_||!project_.experiment)return false;
+    if(mode_!=SessionMode::Simulate||playing_||!project_.experiment||project_.experiment->impulses.empty())return false;
     const double time=simulation_->snapshot().time;
     project_.experiment->impulses.pop_back();
     if(project_.experiment->impulses.empty())project_.experiment.reset();
@@ -311,10 +317,14 @@ bool SandboxSession::undo_impulse() {
 Project SandboxSession::project_for_save() const {
     auto result=project_;
     if(result.experiment)result.experiment->playhead=simulation_->snapshot().time;
+    if(!result.mission_id.empty())result.mission_playhead=simulation_->snapshot().time;
     return result;
 }
 
 void SandboxSession::checkpoint_experiment() {
+    if(!project_.mission_id.empty() && project_.mission_playhead!=simulation_->snapshot().time) {
+        project_.mission_playhead=simulation_->snapshot().time;++project_revision_;
+    }
     if(project_.experiment && project_.experiment->playhead!=simulation_->snapshot().time) {
         project_.experiment->playhead=simulation_->snapshot().time;++project_revision_;
     }

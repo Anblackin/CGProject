@@ -219,8 +219,22 @@ void draw_pixel_process(StudioState& state, const PixelTrace& trace) {
             if(shading.centroid_issue!=TracePointIssue::None)
                 ImGui::TextWrapped("Centroid not used: %s.",point_issue_name(shading.centroid_issue));
             color_value("Calculated RGB", shading.linear_rgb);
-            ImGui::Text("Sun visible: %.3f%%",shading.solar_visibility*100);
-            for(const auto& id:shading.occluders)ImGui::TextWrapped("Occluder: %s",id.c_str());
+            for(std::size_t k=0;k<shading.illumination.size();++k) {
+                const auto& light=shading.illumination[k];
+                if(shading.illumination.size()>1)
+                    ImGui::Text("Atmosphere integration point %zu; density weight %.6g",k+1,light.density_weight);
+                ImGui::TextWrapped("Light source: %s",light.light_source_id.empty()?"Directional preview":light.light_source_id.c_str());
+                ImGui::TextWrapped("World shading position: %.6g, %.6g, %.6g",
+                    light.world_position.x,light.world_position.y,light.world_position.z);
+                ImGui::TextWrapped("Used light direction: %.6g, %.6g, %.6g",
+                    light.light_direction.x,light.light_direction.y,light.light_direction.z);
+                ImGui::TextWrapped("Distance irradiance multiplier: %.6g",light.irradiance);
+                if(light.cloud_transmission_used)ImGui::TextWrapped("Cloud transmission: %.6g",light.cloud_transmission);
+                if(light.ring_transmission_used)ImGui::TextWrapped("Ring transmission: %.6g",light.ring_transmission);
+                ImGui::TextWrapped("Body eclipse visibility: %.6g",light.body_eclipse_visibility);
+                if(light.self_shadow_used)ImGui::TextWrapped("Planet shadow visibility: %.6g",light.self_shadow_visibility);
+                for(const auto& id:light.occluders)ImGui::TextWrapped("Recorded eclipse occluder: %s",id.c_str());
+            }
             std::string recipients;
             for (int s = 0; s < int(event.samples.size()); ++s)
                 if (event.samples[s].shading_index == i && event.samples[s].action == TraceAction::Written)

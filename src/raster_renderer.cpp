@@ -153,6 +153,8 @@ struct Material {
     std::string id;
     double direct_light=1;
     bool photographic=false;
+    bool shadows=true,high_frequency=true;
+    TraceIllumination* illumination=nullptr;
     double emission_boost=1;
     Vec3 center{}, light{-0.4, 0.55, 0.75}, pole{0, 1, 0}, ring_normal{0, .89, -.46};
     double radius = 1.0, envelope = 1.0, cloud_radius = 1.018;
@@ -161,13 +163,24 @@ struct Material {
 };
 
 SolarVisibility light_at(const Material& m,Vec3 world) {
-    return m.sun && m.optical_bodies ? solar_visibility(world,*m.sun,*m.optical_bodies,m.id) : SolarVisibility{};
+    return m.shadows && m.sun && m.optical_bodies ? solar_visibility(world,*m.sun,*m.optical_bodies,m.id) : SolarVisibility{};
 }
 
 double irradiance(const Material& m,Vec3 world) {
     if(!m.photographic||!m.sun)return 1;
     const auto d=world-m.sun->center;
     return std::min(10000.0,1/std::max(1e-12,dot(d,d)));
+}
+
+TraceIllumination trace_illumination(const Material& m,Vec3 world,const SolarVisibility& visibility,
+                                    double distance_term,double density=1) {
+    TraceIllumination result;
+    if(m.sun && m.id!=m.sun->id)result.light_source_id=m.sun->id;
+    result.world_position={world.x,world.y,world.z};
+    result.light_direction={m.light.x,m.light.y,m.light.z};
+    result.irradiance=distance_term;result.body_eclipse_visibility=visibility.fraction;
+    result.density_weight=density;result.occluders=visibility.occluders;
+    return result;
 }
 
 struct ShaderFootprint {
@@ -223,7 +236,7 @@ double shape_envelope(BodyKind kind, const DesignOverrides& d) {
 
 double ring_opacity(const Material& m, double radial, double footprint = 0) {
     if (radial < 0.0 || radial > 1.0) return 0.0;
-    const double lod = std::log2(std::max(1.0, footprint * m.ring_map->width));
+    const double lod = std::max(m.high_frequency?0.0:3.0,std::log2(std::max(1.0, footprint * m.ring_map->width)));
     const auto at = [&](double r) {
         if (r < 0 || r > 1) return 0.0;
         const double gap = smoothstep(m.design->cassini_gap * .008,
@@ -239,13 +252,14 @@ double ring_opacity(const Material& m, double radial, double footprint = 0) {
 }
 
 double cloud_mask(const Material& m, double u, double v, double lod = 0) {
+    if(!m.high_frequency)lod=std::max(3.0,lod);
     if(lod<=0) return sample_texture_rgb_mean(*m.cloud_map,u+m.design->cloud_motion*m.time*.006,v);
     const auto cloud = sample_texture_filtered(*m.cloud_map, u + m.design->cloud_motion * m.time * .006, v, lod);
     return (cloud[0] + cloud[1] + cloud[2]) / 3.0;
 }
 
 double cloud_transmission(const Material& m, Vec3 world, double lod = 0) {
-    if (!m.cloud_map || m.design->cloud_opacity == 0 || m.design->cloud_shadow == 0) return 1.0;
+    if (!m.shadows || !m.cloud_map || m.design->cloud_opacity == 0 || m.design->cloud_shadow == 0) return 1.0;
     const Vec3 p = (world - m.center) * (1.0 / m.radius);
     const double b = dot(p, m.light);
     const double t = -b + std::sqrt(std::max(0.0, b * b + m.cloud_radius * m.cloud_radius - dot(p, p)));
@@ -264,7 +278,7 @@ double cloud_transmission(const Material& m, Vec3 world, double lod = 0) {
 }
 
 Vec3 detailed_normal(const Material& m, double u, double v, Vec2 source, Vec3 normal, Vec3 world) {
-    if (!m.detail || m.design->surface_detail == 0) return normal;
+    if (!m.high_frequency || !m.detail || m.design->surface_detail == 0) return normal;
     Vec2 slope = sample_visual_detail(*m.detail, source.x, source.y);
     const auto& d = *m.design;
     if (m.kind == BodyKind::Jupiter || m.kind == BodyKind::Saturn ||
@@ -293,15 +307,17 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
     if (material.color_map) {
         const auto source = solar_visual_uv(material.kind, u, v, *material.design);
         const auto mapped = mapped_footprint(material, u, v, footprint);
-        const auto texel = sample_texture_anisotropic(*material.color_map,source.x,source.y,mapped.dx,mapped.dy);
+        const auto texel = material.high_frequency
+            ? sample_texture_anisotropic(*material.color_map,source.x,source.y,mapped.dx,mapped.dy)
+            : sample_texture_filtered(*material.color_map,source.x,source.y,std::max(3.0,texture_lod(*material.color_map,mapped)));
         Color color{std::pow(texel[0], 2.2), std::pow(texel[1], 2.2),
                     std::pow(texel[2], 2.2)};
         const DesignOverrides& design = *material.design;
         if (material.kind == BodyKind::Sun) {
             const double luma = (color.r + color.g + color.b) / 3.0;
             color = mix({0.65, 0.30, 0.055}, color, design.granulation);
-            const double grains = noise(u * 150.0 * design.granule_scale,
-                                        v * 75.0 * design.granule_scale, 19u);
+            const double grains = material.high_frequency?noise(u * 150.0 * design.granule_scale,
+                                        v * 75.0 * design.granule_scale, 19u):.5;
             color = scale(color, 0.93 + 0.14 * grains);
             const double spot = 1.0 - smoothstep(0.10, 0.38, luma);
             color = scale(color, 1.0 - spot * (design.sunspot_strength - 1.0) * 0.25);
@@ -346,7 +362,12 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
         const double diffuse = std::max(0.0, dot(normal, material.light));
         double transmission = cloud_transmission(material, world,
             material.cloud_map ? texture_lod(*material.cloud_map, footprint) : 0);
-        if (material.kind == BodyKind::Saturn && material.ring_map) {
+        if(material.illumination) {
+            material.illumination->cloud_transmission=transmission;
+            material.illumination->cloud_transmission_used=material.cloud_map!=nullptr;
+            material.illumination->ring_transmission_used=material.kind==BodyKind::Saturn && material.ring_map;
+        }
+        if (material.shadows && material.kind == BodyKind::Saturn && material.ring_map) {
             const double distance = ring_plane_radius((world - material.center) * (1.0 / material.radius),
                                                        material.light, material.ring_normal);
             if (distance >= 1.15 && distance <= 2.46) {
@@ -355,8 +376,10 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
                 const double b = ring_plane_radius((world + footprint.world_dy - material.center) * (1.0 / material.radius),
                                                     material.light, material.ring_normal);
                 const double width = std::min(.2, (std::abs(a - distance) + std::abs(b - distance)) / 1.25);
-                transmission *= ring_light_transmission(
+                const double ring_transmission = ring_light_transmission(
                     ring_opacity(material,(distance-1.18)/1.25,width),dot(material.ring_normal,material.light));
+                transmission *= ring_transmission;
+                if(material.illumination)material.illumination->ring_transmission=ring_transmission;
             }
         }
         const double ocean=material.kind==BodyKind::Earth?
@@ -383,7 +406,7 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
     }
     const double latitude = 0.5 - v;
     const double terrain = noise(u * 12.0 + 20.0, v * 12.0 + 20.0, a.seed);
-    const double detail = noise(u * 27.0 + 50.0, v * 27.0 + 50.0, a.seed + 17u);
+    const double detail = material.high_frequency?noise(u * 27.0 + 50.0, v * 27.0 + 50.0, a.seed + 17u):.5;
     const double warp = (terrain - 0.5) * a.terrain * 2.3;
     const double bands = 0.5 + 0.5 * std::sin((latitude + warp) * a.bands * 2.0 * pi);
     Color color = mix(material.primary, material.secondary, smoothstep(0.25, 0.75, bands));
@@ -401,6 +424,7 @@ struct Fragment {
     double alpha = 1.0;
     FragmentBlend blend = FragmentBlend::Opaque;
     SolarVisibility sunlight;
+    std::optional<TraceIllumination> illumination;
 };
 
 Color impact_surface_color(const Material& material,Color color,double u,double v) {
@@ -431,18 +455,24 @@ Fragment shade_base(const Material& material, double u, double v, Vec3 normal, V
         const double latitude=std::sin(pi*v),fade=smoothstep(0,.15,latitude);
         const double longitude_slope=std::clamp(du/.003*.008/(2*pi*std::max(.12,latitude)),-.4,.4)*fade;
         const double latitude_slope=std::clamp(dv/.006*.008/pi,-.4,.4)*fade;
-        const Vec3 cloud_normal=perturb_visual_normal(normal,normal,material.pole,longitude_slope,latitude_slope);
+        const Vec3 cloud_normal=material.high_frequency?
+            perturb_visual_normal(normal,normal,material.pole,longitude_slope,latitude_slope):normal;
         const auto reflected=cloud_reflectance(mask,material.design->cloud_opacity,
             dot(normal,material.light),dot(cloud_normal,material.light),dot(normal,view),dot(material.light,view));
         return {scale({.93,.96,1.0},(.025+(reflected.brightness-.025)*material.direct_light)),reflected.alpha<.005?0.0:reflected.alpha,FragmentBlend::Cloud};
     }
     if (ring && material.ring_map) {
-        const auto texel = sample_texture_filtered(*material.ring_map, u, v, texture_lod(*material.ring_map, footprint), false);
+        const auto texel = sample_texture_filtered(*material.ring_map, u, v,
+            std::max(material.high_frequency?0.0:3.0,texture_lod(*material.ring_map, footprint)), false);
         const double alpha = ring_opacity(material, u, std::abs(footprint.dx.x) + std::abs(footprint.dy.x));
         const Vec3 relative = (world - material.center) * (1.0 / material.radius);
         const double width = (std::sqrt(dot(footprint.world_dx, footprint.world_dx)) +
                                std::sqrt(dot(footprint.world_dy, footprint.world_dy))) / material.radius;
-        const double visibility = planet_light_visibility(relative, material.light, 1.0, width);
+        const double visibility = material.shadows?planet_light_visibility(relative, material.light, 1.0, width):1;
+        if(material.illumination) {
+            material.illumination->self_shadow_visibility=visibility;
+            material.illumination->self_shadow_used=true;
+        }
         const double reflected=ring_reflectance(alpha,dot(normal,material.light),dot(normal,view),visibility);
         const double light=.025+(reflected-.025)*material.direct_light;
         return {scale({std::pow(texel[0], 2.2), std::pow(texel[1], 2.2),
@@ -460,13 +490,18 @@ Fragment shade_base(const Material& material, double u, double v, Vec3 normal, V
 }
 
 Fragment shade_fragment(const Material& source,double u,double v,Vec3 normal,Vec3 world,Vec3 view,bool ring,
-                          const ShaderFootprint& footprint={}) {
+                          const ShaderFootprint& footprint={},bool record=false) {
     Material m=source;
     const auto visibility=light_at(m,world);
-    m.direct_light=visibility.fraction*irradiance(m,world);
+    const double distance_term=irradiance(m,world);
+    m.direct_light=visibility.fraction*distance_term;
+    std::optional<TraceIllumination> illumination;
+    const bool consumes_light=!m.emissive && (!ring || m.ring_map || m.cloud_pass || m.venus_cloud_pass);
+    if(record && consumes_light)illumination=trace_illumination(m,world,visibility,distance_term);
+    m.illumination=illumination?&*illumination:nullptr;
     auto result=shade_base(m,u,v,normal,world,view,ring,footprint);
     if(m.emissive)result.color=scale(result.color,m.emission_boost);
-    result.sunlight=visibility;return result;
+    result.sunlight=visibility;result.illumination=std::move(illumination);return result;
 }
 
 struct InterpolatedPoint {
@@ -879,11 +914,12 @@ private:
         const auto& at=point.attributes;
         const auto fragment=shade_fragment(material,at.u,at.v,at.normal,at.world,
                                            normalize(camera_position_-at.world),ring,
-                                           config_.filter_shading && config_.texture_filtering ? differentials.at(p, at, config_.sampling) : ShaderFootprint{});
+                                           config_.filter_shading && config_.texture_filtering ? differentials.at(p, at, config_.sampling) : ShaderFootprint{},event!=nullptr);
         ++shade_evaluations_;
         if(event) event->shading.push_back({point.position,rgb(fragment.color),fragment.alpha,
                                            point.location,point.center_issue,point.centroid_issue});
         if(event) {event->shading.back().solar_visibility=fragment.sunlight.fraction;event->shading.back().occluders=fragment.sunlight.occluders;}
+        if(event && fragment.illumination)event->shading.back().illumination.push_back(*fragment.illumination);
         for(int s=0;s<4;++s) if(receivers&(1u<<s)) {
             auto& sample=samples_[pixel+s];auto* step=event?&event->samples[s]:nullptr;
             if(step) {
@@ -988,12 +1024,13 @@ private:
                         cached_fragment = shade_fragment(material, u, v, normal, world,
                                                           normalize(camera_position_ - world), ring,
                             config_.filter_shading && config_.texture_filtering ? differentials.at(p, {depth, u, v, normal, world, true},
-                                                                     config_.sampling) : ShaderFootprint{});
+                                                                     config_.sampling) : ShaderFootprint{},event!=nullptr);
                         ++shade_evaluations_;
                         cached = true;
                         if (event) event->shading.push_back({offset, rgb(cached_fragment.color),
                                                             cached_fragment.alpha});
                         if(event) {event->shading.back().solar_visibility=cached_fragment.sunlight.fraction;event->shading.back().occluders=cached_fragment.sunlight.occluders;}
+                        if(event && cached_fragment.illumination)event->shading.back().illumination.push_back(*cached_fragment.illumination);
                     }
                     if (step) {
                         step->shading_index = static_cast<int>(event->shading.size()) - 1;
@@ -1175,6 +1212,7 @@ public:
                 if (!cached || config_.sampling != SamplingMode::MSAA4) {
                     double column = 0, illumination = 0,visible=0;
                     std::vector<std::string> occluders;
+                    std::vector<TraceIllumination> light_samples;
                     // Four short steps approximate a thin exponential scattering layer.
                     for (int step = 0; step < 4; ++step) {
                         const Vec3 p = offset + ray * (entry + (exit - entry) * (step + .5) / 4);
@@ -1185,10 +1223,12 @@ public:
                         column += density;
                         const Vec3 point=m.center+p;
                         const auto solar=light_at(m,point);
+                        const double distance_term=irradiance(m,point);
                         visible+=density*solar.fraction;
                         if(event)for(const auto& id:solar.occluders)
                             if(std::find(occluders.begin(),occluders.end(),id)==occluders.end())occluders.push_back(id);
-                        illumination += density * smoothstep(-.12, .25, dot(p * (1 / r), m.light))*solar.fraction*irradiance(m,point);
+                        illumination += density * smoothstep(-.12, .25, dot(p * (1 / r), m.light))*solar.fraction*distance_term;
+                        if(event)light_samples.push_back(trace_illumination(m,point,solar,distance_term,density));
                     }
                     const double sun = column > 0 ? illumination / column : 0;
                     const double phase = .75 * (1 + std::pow(dot(ray, m.light), 2));
@@ -1199,6 +1239,7 @@ public:
                     ++shade_evaluations_; cached = true;
                     if (event) event->shading.push_back({sub, rgb(cached_color), cached_alpha});
                     if(event) {event->shading.back().solar_visibility=column>0?visible/column:1;event->shading.back().occluders=std::move(occluders);}
+                    if(event)event->shading.back().illumination=std::move(light_samples);
                 }
                 if (trace_step) {
                     trace_step->shading_index = static_cast<int>(event->shading.size()) - 1;
@@ -1550,8 +1591,6 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         if(largest<18)effective.workers=1; // tiny overview discs are geometry-bound
     }
     Rasterizer rasterizer(project, effective);
-    const auto sun = std::find_if(snapshot.bodies.begin(), snapshot.bodies.end(),
-                                  [](const BodyState& b) { return b.id == "sun"; });
     std::vector<OpticalBody> optical_bodies;
     std::optional<OpticalBody> optical_sun;
     for(const auto& body:snapshot.bodies) {
@@ -1569,6 +1608,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         const auto body_spec=std::find_if(project.bodies.begin(),project.bodies.end(),[&](const auto& v){return v.id==body.id;});
         if(body_spec!=project.bodies.end())m.spec=&*body_spec;
         m.id=body.id;m.photographic=config.photographic;m.emission_boost=project.units==SimulationUnits::Astronomical?8:1;
+        m.shadows=config.shadows;m.high_frequency=config.high_frequency;
         m.sun=optical_sun ? &*optical_sun : nullptr;
         m.optical_bodies=config.eclipses ? &optical_bodies : nullptr;
         m.light = optical_sun && body.id!=optical_sun->id
@@ -1577,7 +1617,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         if(m.spec && m.spec->rotation_period!=0) {
             const auto pole=rotate_body_direction(*m.spec,m.time,{0,0,1});m.pole={pole.x,pole.y,pole.z};
         }
-        if(config.preview_light && sun==snapshot.bodies.end()) m.light={
+        if(config.preview_light && !optical_sun) m.light={
             std::sin(config.light_azimuth)*std::cos(config.light_elevation),
             std::sin(config.light_elevation),std::cos(config.light_azimuth)*std::cos(config.light_elevation)};
         if (!m.design) return;

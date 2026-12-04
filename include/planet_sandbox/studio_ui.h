@@ -6,6 +6,8 @@
 #include "planet_sandbox/session.h"
 #include "planet_sandbox/project_history.h"
 #include "planet_sandbox/project_recovery.h"
+#include "planet_sandbox/experiment_missions.h"
+#include "planet_sandbox/reference_validation.h"
 
 #include <imgui.h>
 
@@ -146,6 +148,14 @@ struct StudioState {
     std::array<char, 512> path{};
     std::array<char, 96> name{};
     std::string notice;
+    std::optional<MissionAssessment> mission_assessment;
+    std::future<MissionAssessment> mission_assessment_job;
+    std::string mission_assessment_document, mission_assessment_running;
+    std::optional<ReferenceValidation> reference_validation;
+    std::future<ReferenceValidation> reference_validation_job;
+    std::string reference_validation_document;
+    IntegratorSettings integrator_draft;
+    bool integrator_draft_open=false;
     int selected = 0;
     bool design_view = false;
     // Retain this session's DIY initial conditions while viewing dated trajectories.
@@ -256,6 +266,12 @@ std::vector<StudioDifferencePixel> studio_difference_candidates(const RenderFram
 void request_studio_difference(StudioState& state);
 void select_studio_pixel(StudioState& state, int x, int y);
 void draw_pixel_process(StudioState& state, const PixelTrace& trace);
+bool start_studio_mission(StudioState& state,const std::string& id,bool example_solution=false);
+void configure_studio_mission_view(StudioState& state);
+bool set_studio_integrator(StudioState& state,IntegratorSettings settings);
+void update_studio_experiment_assessment(StudioState& state);
+void draw_studio_experiment_controls(StudioState& state);
+void draw_studio_confidence(StudioState& state);
 std::optional<Vec2> studio_surface_position(const StudioRenderInput& input, const RenderFrame& frame,
                                             int body, Vec2 uv);
 std::vector<std::optional<Vec2>> studio_surface_outline(const StudioRenderInput& input,

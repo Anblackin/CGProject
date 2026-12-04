@@ -22,6 +22,7 @@ std::size_t accumulate_viewing_history(RenderFrame& f,const RenderConfig& c,doub
        c.width!=o.width||c.height!=o.height||f.image.width!=p.image.width||f.image.height!=p.image.height||
        c.sampling!=o.sampling||c.true_scale!=o.true_scale||c.exposure_ev!=o.exposure_ev||c.tone_mapping!=o.tone_mapping||
        c.eclipses!=o.eclipses||c.photographic!=o.photographic||c.bloom!=o.bloom||
+       c.shadows!=o.shadows||c.high_frequency!=o.high_frequency||
        f.depth.size()!=f.body_index.size()||p.depth.size()!=p.body_index.size()||
        f.linear_rgb.size()!=f.body_index.size()*3||p.linear_rgb.size()!=p.body_index.size()*3)return 0;
     const Camera now(c,extent),old(o,old_extent);const auto fresh=f.linear_rgb;std::size_t used=0;

@@ -23,6 +23,7 @@ public:
     double speed() const { return speed_; }
     double pending_time() const { return pending_time_; }
     SceneSnapshot snapshot() const { return simulation_->snapshot(); }
+    NumericalDiagnostics diagnostics() const { return simulation_->diagnostics(); }
     std::optional<SceneSnapshot> reference_snapshot() const;
     const std::vector<CollisionEvent>& observed_events() const { return observed_events_; }
     std::size_t checkpoint_count() const {return checkpoints_.size();}

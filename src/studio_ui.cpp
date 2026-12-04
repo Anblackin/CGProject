@@ -867,6 +867,7 @@ void draw_sidebar(StudioState& state, float width) {
     if(ImGui::SliderInt("CPU workers",&workers,0,16,workers==0?"Auto":"%d"))state.render.workers=workers;
     ImGui::SetItemTooltip("Auto selects a bounded worker count; 1 keeps the serial reference renderer.");
     draw_studio_celestial_controls(state);
+    draw_studio_experiment_controls(state);
     ImGui::EndDisabled();
     ImGui::EndChild();
 }
@@ -892,6 +893,7 @@ void draw_initial_motion(const BodySpec& body) {
 }
 
 void draw_simulation_inspector(StudioState& state) {
+    draw_studio_confidence(state);
     if (state.session.project().duration_days > 0) {
         const auto date = simulation_calendar_date(state.session.project(), state.session.snapshot().time);
         ImGui::Text("Date: %s TDB", date.c_str());
@@ -1643,6 +1645,7 @@ StudioState::StudioState(Project project, const std::string& project_path)
     if (session.project().solar_system) render.camera.zoom = 0.55;
     if(session.project().units==SimulationUnits::Astronomical && session.project().duration_days<=0)render.true_scale=render.eclipses=render.celestial_sky=render.tone_mapping=true;
     select_body(*this, session.project().bodies.size() > 1 ? 1 : 0);
+    configure_studio_mission_view(*this);
 }
 
 void begin_studio_design_focus(StudioState& state, int body_index) {
@@ -1973,6 +1976,7 @@ void exit_studio_preset(StudioState& state) {
 }
 
 void advance_studio(StudioState& state, double real_seconds) {
+    update_studio_experiment_assessment(state);
     update_studio_prediction(state);
     if (state.camera_transition) {
         StudioCameraTransition& flight = *state.camera_transition;

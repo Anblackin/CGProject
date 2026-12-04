@@ -63,9 +63,9 @@ int main(int argc, char** argv) {
             project = read_project(input);
         }
         SceneSnapshot snapshot;
-        if(project.experiment) {
+        if(project.experiment||!project.mission_id.empty()) {
             SandboxSession session(project);
-            session.seek(time_given?time:project.experiment->playhead);
+            session.seek(time_given?time:project.experiment?project.experiment->playhead:project.mission_playhead);
             snapshot=session.snapshot();
         }else {
             Simulation simulation(project);simulation.advance_to(time);snapshot=simulation.snapshot();
@@ -98,6 +98,13 @@ int main(int argc, char** argv) {
         write_ppm(image_output, image);
         if (!state_path.empty()) {
             nlohmann::json state;
+            const auto d=snapshot.diagnostics;
+            state["diagnostics"]={{"mechanical_energy",d.energy},{"energy_scale",d.energy_scale},
+                {"numerical_energy_drift",d.energy_drift},{"scaled_energy_drift",d.relative_energy_drift},
+                {"impulse_energy",d.impulse_energy},{"collision_energy",d.collision_energy},
+                {"angular_momentum",{d.angular_momentum.x,d.angular_momentum.y,d.angular_momentum.z}},
+                {"angular_residual",d.angular_drift},{"barycenter",{d.center_of_mass.x,d.center_of_mass.y,d.center_of_mass.z}},
+                {"barycenter_ballistic_residual",d.com_drift}};
             state["time"] = snapshot.time;
             state["bodies"] = nlohmann::json::array();
             state["events"] = nlohmann::json::array();

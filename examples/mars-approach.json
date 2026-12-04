@@ -1,0 +1,201 @@
+{
+  "bodies": [
+    {
+      "axial_tilt_degrees": 7.25,
+      "display_radius": 0.75,
+      "id": "sun",
+      "kind": "sun",
+      "mass": 1.0,
+      "name": "Sun",
+      "overrides": {
+        "atmosphere_density": 1.0,
+        "axis_tilt_offset": 0.0,
+        "band_contrast": 1.0,
+        "band_warp": 0.0,
+        "belt_relief": 1.0,
+        "cassini_gap": 1.0,
+        "cloud_altitude": 0.018,
+        "cloud_motion": 1.0,
+        "cloud_opacity": 0.35,
+        "cloud_shadow": 0.65,
+        "color_shift": 0.0,
+        "crater_depth": 1.0,
+        "dust_opacity": 0.0,
+        "granulation": 1.0,
+        "granule_scale": 1.0,
+        "ice_extent": 0.0,
+        "radar_relief": 1.0,
+        "relief": 1.0,
+        "ring_tilt_offset": 0.0,
+        "ring_width": 1.0,
+        "storm_aspect": 1.0,
+        "storm_influence": 0.0,
+        "storm_latitude": 0.61,
+        "storm_longitude": 0.37,
+        "storm_relief": 1.0,
+        "storm_scale": 1.0,
+        "sunspot_strength": 1.0,
+        "surface_detail": 1.0,
+        "surface_roughness": 0.7
+      },
+      "physical_radius": 0.004650467260962158,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "radius": 0.004650467260962158,
+      "rotation_period": 25.38,
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "axial_tilt_degrees": 25.19,
+      "display_radius": 0.26,
+      "id": "mars",
+      "kind": "mars",
+      "mass": 3.2272e-07,
+      "name": "Mars",
+      "overrides": {
+        "atmosphere_density": 1.0,
+        "axis_tilt_offset": 0.0,
+        "band_contrast": 1.0,
+        "band_warp": 0.0,
+        "belt_relief": 1.0,
+        "cassini_gap": 1.0,
+        "cloud_altitude": 0.018,
+        "cloud_motion": 1.0,
+        "cloud_opacity": 0.35,
+        "cloud_shadow": 0.65,
+        "color_shift": 0.0,
+        "crater_depth": 1.0,
+        "dust_opacity": 0.0,
+        "granulation": 1.0,
+        "granule_scale": 1.0,
+        "ice_extent": 0.0,
+        "radar_relief": 1.0,
+        "relief": 1.0,
+        "ring_tilt_offset": 0.0,
+        "ring_width": 1.0,
+        "storm_aspect": 1.0,
+        "storm_influence": 0.0,
+        "storm_latitude": 0.61,
+        "storm_longitude": 0.37,
+        "storm_relief": 1.0,
+        "storm_scale": 1.0,
+        "sunspot_strength": 1.0,
+        "surface_detail": 1.0,
+        "surface_roughness": 0.7
+      },
+      "parent_id": "sun",
+      "physical_radius": 2.26574080509289e-05,
+      "position": [
+        1.0895790504182323,
+        1.0655484469932388,
+        0.0
+      ],
+      "radius": 2.26574080509289e-05,
+      "rotation_period": 1.02596,
+      "velocity": [
+        -0.009742652028358221,
+        0.009962371561394779,
+        0.0
+      ]
+    },
+    {
+      "appearance": {
+        "bands": 6.0,
+        "clouds": 0.0,
+        "primary": "#f4d27a",
+        "ring_width": 0.0,
+        "secondary": "#c87f29",
+        "seed": 1,
+        "terrain": 0.5
+      },
+      "display_radius": 0.035,
+      "id": "probe",
+      "kind": "custom",
+      "mass": 0.0,
+      "name": "Probe",
+      "overrides": {
+        "atmosphere_density": 1.0,
+        "axis_tilt_offset": 0.0,
+        "band_contrast": 1.0,
+        "band_warp": 0.0,
+        "belt_relief": 1.0,
+        "cassini_gap": 1.0,
+        "cloud_altitude": 0.018,
+        "cloud_motion": 1.0,
+        "cloud_opacity": 0.35,
+        "cloud_shadow": 0.65,
+        "color_shift": 0.0,
+        "crater_depth": 1.0,
+        "dust_opacity": 0.0,
+        "granulation": 1.0,
+        "granule_scale": 1.0,
+        "ice_extent": 0.0,
+        "radar_relief": 1.0,
+        "relief": 1.0,
+        "ring_tilt_offset": 0.0,
+        "ring_width": 1.0,
+        "storm_aspect": 1.0,
+        "storm_influence": 0.0,
+        "storm_latitude": 0.61,
+        "storm_longitude": 0.37,
+        "storm_relief": 1.0,
+        "storm_scale": 1.0,
+        "sunspot_strength": 1.0,
+        "surface_detail": 1.0,
+        "surface_roughness": 0.7
+      },
+      "parent_id": "sun",
+      "physical_radius": 1e-09,
+      "position": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "radius": 1e-09,
+      "test_particle": true,
+      "velocity": [
+        0.0,
+        0.01720209895,
+        0.0
+      ]
+    }
+  ],
+  "display_scale": 1.0,
+  "duration_days": 0.0,
+  "epoch_jd": 2451545.0,
+  "experiment": {
+    "impulses": [
+      {
+        "body": "probe",
+        "delta": [
+          0.0,
+          0.0016916422786281693,
+          0.0
+        ],
+        "time": 0.0
+      }
+    ],
+    "playhead": 280.0,
+    "version": 1
+  },
+  "flexible_catalog": true,
+  "gravitational_constant": 1.0,
+  "integrator": {
+    "kind": "ias15",
+    "timestep": 0.5,
+    "tolerance": 1e-09
+  },
+  "mission_id": "mars-approach",
+  "mission_playhead": 280.0,
+  "schema_version": 2,
+  "type": "solar-system",
+  "units": "astronomical",
+  "view_extent": 2.0
+}

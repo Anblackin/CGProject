@@ -1,6 +1,7 @@
 #pragma once
 
 #include "planet_sandbox/project.h"
+#include "planet_sandbox/numerical_diagnostics.h"
 
 #include <memory>
 #include <optional>
@@ -43,6 +44,7 @@ struct SceneSnapshot {
     std::vector<CollisionEvent> events;
     std::vector<BodyTrail> trails;
     std::vector<BodyTrail> reference_trails;
+    NumericalDiagnostics diagnostics;
 };
 
 class Simulation {
@@ -59,6 +61,8 @@ public:
     double gravitational_constant() const;
     double time_limit() const;
     bool uses_legacy_orbit_primary() const;
+    NumericalDiagnostics diagnostics() const;
+    IntegratorKind active_integrator() const;
 
 private:
     struct Impl;

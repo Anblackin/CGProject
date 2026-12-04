@@ -67,6 +67,9 @@ add_library(planet_core
     src/session.cpp
     src/orbit_prediction.cpp
     src/celestial_dynamics.cpp
+    src/numerical_diagnostics.cpp
+    src/experiment_missions.cpp
+    src/reference_validation.cpp
     src/renderer.cpp
     src/raster_renderer.cpp
     src/celestial_optics.cpp
@@ -87,6 +90,8 @@ target_link_libraries(planet_sandbox PRIVATE planet_core)
 add_executable(planet_aa_benchmark src/aa_benchmark_main.cpp)
 target_link_libraries(planet_aa_benchmark PRIVATE planet_core)
 add_executable(planet_runtime_benchmark src/runtime_benchmark_main.cpp)
+add_executable(planet_experiment_export src/experiment_export_main.cpp)
+target_link_libraries(planet_experiment_export PRIVATE planet_core)
 target_link_libraries(planet_runtime_benchmark PRIVATE planet_core)
 if(WIN32)
     target_link_libraries(planet_aa_benchmark PRIVATE shell32)
@@ -94,6 +99,16 @@ if(WIN32)
 endif()
 
 enable_testing()
+foreach(test_name numerical mission reference_validation optical_trace)
+    add_executable(planet_${test_name}_tests tests/${test_name}_tests.cpp)
+    target_link_libraries(planet_${test_name}_tests PRIVATE planet_core)
+    if(MSVC)
+        target_compile_options(planet_${test_name}_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(planet_${test_name}_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME planet_${test_name}_tests COMMAND planet_${test_name}_tests)
+endforeach()
 add_executable(planet_celestial_optics_tests tests/celestial_optics_tests.cpp)
 target_link_libraries(planet_celestial_optics_tests PRIVATE planet_core)
 if(MSVC)
@@ -244,7 +259,7 @@ if(PLANET_BUILD_DESKTOP)
     target_link_libraries(imgui PUBLIC glfw)
 
     add_library(planet_studio_support STATIC
-        src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_celestial.cpp src/studio_difference.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
+        src/studio_ui.cpp src/studio_canvas.cpp src/studio_orbit.cpp src/studio_celestial.cpp src/studio_experiments.cpp src/studio_difference.cpp src/studio_pixel_trace.cpp src/studio_workflow.cpp src/studio_measurement.cpp src/studio_render_worker.cpp
         src/project_history.cpp src/project_recovery.cpp src/studio_document.cpp)
     target_link_libraries(planet_studio_support PUBLIC planet_core imgui Threads::Threads)
     add_executable(planet_runtime_probe src/runtime_probe_main.cpp)
@@ -270,6 +285,14 @@ if(PLANET_BUILD_DESKTOP)
         endif()
     endif()
     add_executable(planet_studio_tests tests/studio_tests.cpp)
+    add_executable(planet_studio_experiment_tests tests/studio_experiment_tests.cpp)
+    target_link_libraries(planet_studio_experiment_tests PRIVATE planet_studio_support)
+    if(MSVC)
+        target_compile_options(planet_studio_experiment_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(planet_studio_experiment_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME planet_studio_experiment_tests COMMAND planet_studio_experiment_tests)
     add_executable(planet_studio_orbit_tests tests/studio_orbit_tests.cpp)
     target_link_libraries(planet_studio_orbit_tests PRIVATE planet_studio_support)
     if(MSVC)

@@ -35,6 +35,19 @@ enum class TraceBlend { Replace, Alpha, CloudBase };
 enum class TraceShadingLocation { Sample, PixelCenter, CoverageCentroid, CoveredSample };
 enum class TracePointIssue { None, OutsideCoverage, InvalidInterpolation, BackFacing, NoValidCoveredPoint };
 
+// One actual lighting evaluation. Atmosphere shaders record each integration
+// point separately, rather than attributing a mean to an invented world point.
+struct TraceIllumination {
+    std::string light_source_id; // Empty for the renderer's directional preview light.
+    WorldVec3 world_position, light_direction;
+    double irradiance = 1; // Actual distance term used: unity outside photographic mode.
+    double cloud_transmission = 1, ring_transmission = 1;
+    double body_eclipse_visibility = 1, self_shadow_visibility = 1;
+    bool cloud_transmission_used = false, ring_transmission_used = false, self_shadow_used = false;
+    double density_weight = 1; // Atmosphere quadrature density; unity for a surface.
+    std::vector<std::string> occluders;
+};
+
 struct TraceShading {
     Vec2 position; // Pixel-local coordinates, as for TraceSample::position.
     std::array<double, 3> linear_rgb{};
@@ -44,6 +57,7 @@ struct TraceShading {
     TracePointIssue centroid_issue = TracePointIssue::None;
     double solar_visibility=1;
     std::vector<std::string> occluders;
+    std::vector<TraceIllumination> illumination;
 };
 
 struct TraceSampleStep {
@@ -112,6 +126,8 @@ struct RenderConfig {
     bool photographic=false;
     bool celestial_sky=false;
     bool temporal_view=false;
+    bool shadows=true; // Direct cloud/ring/body shadows, including the planet's shadow on rings.
+    bool high_frequency=true; // False: mip level >=3 and no fine procedural/normal detail.
     double exposure_ev=0;
     double bloom=0;
     double near_clip=.05;
