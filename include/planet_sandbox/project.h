@@ -22,6 +22,9 @@ struct WorldVec3 : Vec2 {
     constexpr WorldVec3(Vec2 xy) : Vec2(xy) {}
 };
 
+// Shared world-space name used by the dated trajectory and impact renderers.
+using WorldVector = WorldVec3;
+
 struct Appearance {
     std::uint32_t seed = 1;
     std::string primary = "#6dbec0";
@@ -66,6 +69,7 @@ struct DesignOverrides {
     double storm_latitude = 0.61;
     double storm_aspect = 1.0;
     double storm_influence = 0.0;
+    double surface_roughness = .7;
 };
 
 struct BodySpec {
@@ -106,6 +110,9 @@ struct Project {
     SimulationUnits units = SimulationUnits::Teaching;
     double epoch_jd = 2451545.0;
     bool flexible_catalog = false;
+    // A positive duration selects a dated trajectory with a bounded playhead.
+    double duration_days = 0.0;
+    double gravitational_constant = 1.0;
 };
 
 Project read_project(std::istream& input);

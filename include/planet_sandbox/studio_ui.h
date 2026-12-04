@@ -14,13 +14,16 @@
 #include <string>
 #include <vector>
 #include <future>
+#include <utility>
 
 namespace planet_sandbox {
 
 enum class StudioCameraDestination { Design, Overview, Simulation, DesignOverview, Camera };
+enum class StudioSimulationMode { Theoretical, Real2026 };
 
 enum class StudioWorkflowStage { Overview, Design, Simulation, Collision, Transition };
 enum class StudioCanvasTool { Sculpt, MoveStorm };
+enum class StudioOverview { FullSystem, InnerSystem };
 
 struct StudioWorkflow {
     StudioWorkflowStage stage = StudioWorkflowStage::Overview;
@@ -37,9 +40,9 @@ struct StudioCameraTransition {
     RenderCamera from;
     RenderCamera to;
     RenderCamera detail_camera;
-    std::optional<Vec2> screen_anchor;
+    std::optional<WorldVector> screen_anchor;
     std::optional<RenderCamera> via;
-    std::optional<Vec2> departure_anchor;
+    std::optional<WorldVector> departure_anchor;
     double elapsed = 0.0;
     double duration = 0.9;
     StudioCameraDestination destination = StudioCameraDestination::Camera;
@@ -52,6 +55,7 @@ struct StudioRenderMeasurement {
     static constexpr double settle_seconds = 0.25;
     bool waiting = false;
     bool running = false;
+    bool started = false; // Includes a timed run paused by pointer interaction.
     bool ready = false;
     int completed_runs = 0;
     double stable_since = 0.0;
@@ -64,6 +68,7 @@ struct StudioRenderInput {
     Project project;
     SceneSnapshot snapshot;
     RenderConfig config;
+    std::optional<Project> reference_project;
 };
 
 struct StudioFrameCache {
@@ -75,6 +80,8 @@ struct StudioFrameCache {
     std::uint64_t render_count = 0;
     std::optional<StudioRenderInput> displayed_input;
     std::string context_key;
+    // Image identity of the published full-quality sampling comparison.
+    std::string comparison_key;
     bool asynchronous = false;
     bool preview = false;
     double request_to_display_ms = 0;
@@ -96,6 +103,26 @@ struct StudioPixelDisclosure {
         close_shading();
     }
     void close_details() { details = false; close_history(); }
+};
+
+struct StudioDifferencePixel {
+    int x, y; // Panel-local source coordinates.
+    double score;
+};
+
+struct StudioDifferences {
+    std::string key;
+    std::optional<std::vector<StudioDifferencePixel>> candidates;
+    int index = -1;
+    bool pending = false;
+    bool showing_empty_result = false;
+
+    bool is_open() const { return pending || index >= 0 || showing_empty_result; }
+    void dismiss() {
+        pending = false;
+        index = -1;
+        showing_empty_result = false;
+    }
 };
 
 struct StudioState {
@@ -121,7 +148,23 @@ struct StudioState {
     std::string notice;
     int selected = 0;
     bool design_view = false;
+    // Retain this session's DIY initial conditions while viewing dated trajectories.
+    std::optional<Project> theoretical_project;
+    // Presentation preferences never change saved scale or physical collision radii.
+    bool protect_display_sizes = true;
+    StudioOverview overview = StudioOverview::FullSystem;
+    // Simulation camera follows a stable body ID without altering the scene.
+    std::string simulation_follow_id;
+    struct CollisionReplay {
+        CollisionEvent event;
+        double end_time=0;
+        bool playing=true;
+    };
+    std::optional<CollisionReplay> collision_replay;
     bool compare_baseline = false;
+    bool compare_design = false;
+    std::optional<DesignOverrides> design_reference;
+    std::string design_reference_id;
     bool show_reference_orbit = true;
     double timeline_horizon = 80.0;
     bool compare_modes = false;
@@ -132,6 +175,8 @@ struct StudioState {
     int selected_pixel_y = -1;
     int pixel_region_size = 9;
     StudioPixelDisclosure pixel_disclosure;
+    StudioDifferences differences;
+    std::uint64_t difference_scan_count = 0;
     // Body, requested pixel, Inspect/Compare, and sampling modes. Render refreshes
     // do not change this target, so timing and animation cannot close the panel.
     std::array<int, 8> pixel_inspector_target{};
@@ -205,6 +250,11 @@ struct StudioPixelRegion {
 };
 StudioPixelRegion studio_pixel_region(const RenderFrame& frame, int pixel_x, int pixel_y,
                                       int cells);
+bool studio_has_comparison_pixels(const RenderFrame& frame);
+std::vector<StudioDifferencePixel> studio_difference_candidates(const RenderFrame& frame,
+                                                               double threshold = 0.01);
+void request_studio_difference(StudioState& state);
+void select_studio_pixel(StudioState& state, int x, int y);
 void draw_pixel_process(StudioState& state, const PixelTrace& trace);
 std::optional<Vec2> studio_surface_position(const StudioRenderInput& input, const RenderFrame& frame,
                                             int body, Vec2 uv);
@@ -234,6 +284,9 @@ std::vector<StudioBodyMarker> studio_body_markers(const RenderFrame& frame, int 
 bool studio_scene_annotations_visible(const StudioState& state);
 
 StudioRenderInput make_studio_render_input(const StudioState& state);
+void capture_studio_design_reference(StudioState& state);
+std::vector<std::pair<Vec2,Vec2>> studio_brush_outline(const StudioRenderInput& input,const RenderFrame& frame,
+                                                     int selected,int x,int y,double radius,SolarShapeLayer layer);
 RenderFrame render_studio_frame(const StudioState& state, const StudioRenderInput& input);
 // Uses displayed renders for timing (process recording off), then restores the
 // selected pixel's detailed history with one untimed render and caches it.
@@ -246,13 +299,18 @@ void select_studio_body(StudioState& state, int body_index);
 void select_studio_scene_body(StudioState& state, int body_index);
 void begin_studio_design_focus(StudioState& state, int body_index);
 void return_studio_overview(StudioState& state);
+void select_studio_overview(StudioState& state, StudioOverview overview);
+void set_studio_size_protection(StudioState& state, bool enabled);
 void begin_studio_simulation(StudioState& state);
+void start_studio_simulation_mode(StudioState& state, StudioSimulationMode mode);
 void return_studio_design(StudioState& state);
 void focus_studio_selected(StudioState& state);
 void reset_studio_view(StudioState& state);
 double studio_timeline_limit(const StudioState& state);
 void seek_studio_time(StudioState& state, double time);
 bool replay_studio_collision(StudioState& state, const CollisionEvent& event);
+bool advance_studio_collision_replay(StudioState& state, double seconds);
+void cancel_studio_collision_replay(StudioState& state);
 bool apply_studio_edit(StudioState& state, Project project, const std::string& label,
                        const std::string& body_id = {}, const std::string& group = {});
 Project open_studio_project(const std::filesystem::path& path, bool create_if_missing);

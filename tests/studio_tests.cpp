@@ -19,6 +19,61 @@
 
 using namespace planet_sandbox;
 
+static void test_design_reference_light_and_brush_feedback() {
+    StudioState state(make_solar_system_project(),"design-tools.json");
+    state.selected=4;state.design_view=true;state.render.width=180;state.render.height=160;state.render.camera.zoom=1.15;
+    const auto original=project_document(state.session.project());
+    capture_studio_design_reference(state);
+    assert(state.design_reference && state.design_reference_id=="mars");
+    auto edited=state.session.project();edited.bodies[4].design.relief=3;
+    state.session.replace_project(edited);state.compare_design=true;
+    state.render.preview_light=true;state.render.light_azimuth=1.2;
+    auto input=make_studio_render_input(state);
+    assert(input.reference_project && input.config.preview_light);
+    assert(input.reference_project->bodies[4].design.relief==1);
+    assert(input.project.bodies[4].design.relief==3);
+    const auto compared=render_studio_frame(state,input);
+    assert(compared.panel_count==2);
+    const auto& cached=update_studio_frame(state,input,0);
+    assert(cached.panel_count==2 && cached.image.rgb==compared.image.rgb);
+    bool different=false;
+    for(int y=0;y<compared.image.height;++y) for(int x=0;x<compared.image.width/2;++x)
+        for(int c=0;c<3;++c) different|=compared.image.rgb[(y*compared.image.width+x)*3+c]!=
+            compared.image.rgb[(y*compared.image.width+x+compared.image.width/2)*3+c];
+    assert(different);
+    state.compare_design=false;state.render.width=180;state.render.height=160;
+    input=make_studio_render_input(state);
+    const auto frame=render_studio_frame(state,input);
+    auto default_light=input;default_light.config.preview_light=false;
+    assert(render_studio_frame(state,default_light).image.rgb!=frame.image.rgb);
+    int pixel=-1;
+    for(std::size_t p=0;p<frame.body_index.size();++p)
+        if(frame.body_index[p]==4 && frame.surface_uv[p].x>=0) {pixel=static_cast<int>(p);break;}
+    assert(pixel>=0);
+    // A center pick gives a complete visible contour; background picks give none.
+    const auto outline=studio_brush_outline(input,frame,4,90,80,.2,SolarShapeLayer::Visible);
+    assert(outline.size()>16);
+    assert(studio_brush_outline(input,frame,4,0,0,.2,SolarShapeLayer::Visible).empty());
+    state.design_view=false;state.session.begin_simulation();
+    assert(!make_studio_render_input(state).config.preview_light);
+    assert(!make_studio_render_input(state).reference_project);
+    assert(original!=project_document(state.session.project()));
+}
+
+static void test_reference_comparison_clears_when_leaving_design_focus() {
+    StudioState state(make_solar_system_project(),"compare-lifecycle.json");
+    state.selected=3;state.design_view=true;
+    capture_studio_design_reference(state);state.compare_design=true;
+    return_studio_overview(state);
+    assert(!state.compare_design);
+    while(state.camera_transition) advance_studio(state,.1);
+    select_studio_body(state,3);
+    while(state.camera_transition) advance_studio(state,.1);
+    state.compare_design=true;
+    begin_studio_simulation(state);
+    assert(!state.compare_design);
+}
+
 static void test_workflow_guidance_follows_the_active_tool() {
     StudioState state(make_solar_system_project(), "workflow.json");
     state.selected = 3;
@@ -83,6 +138,68 @@ static void test_collision_replay_pauses_selects_survivor_and_keeps_design() {
     assert(project_document(state.session.project()) == original);
     state.session.return_to_design();
     assert(!replay_studio_collision(state, event));
+}
+
+static void test_collision_replay_runs_continuously_and_preserves_normal_speed() {
+    Project project;
+    project.bodies={{"a","A",2,.1,{0,0},{0,0},{}},
+                    {"b","B",1,.1,{1,0},{-1,0},{}}};
+    StudioState state(project,"continuous-impact.json");
+    state.session.begin_simulation();
+    state.session.set_speed(7);
+    seek_studio_time(state,1);
+    assert(state.session.observed_events().size()==1);
+    const auto event=state.session.observed_events().front();
+    const auto saved=project_document(state.session.project());
+    assert(replay_studio_collision(state,event));
+    assert(state.collision_replay && state.session.snapshot().time<event.time);
+    while(state.camera_transition) advance_studio(state,.1);
+    const double before=state.session.snapshot().time;
+    advance_studio(state,.1);
+    assert(std::abs(state.session.snapshot().time-before-.025)<1e-10);
+    state.collision_replay->playing=false;
+    const double paused=state.session.snapshot().time;
+    advance_studio(state,.1);
+    assert(state.session.snapshot().time==paused);
+    state.collision_replay->playing=true;
+    state.compare_modes=true;
+    advance_studio(state,.1);
+    assert(state.session.snapshot().time==paused);
+    state.compare_modes=false;
+    bool crossed=false;
+    for(int i=0;i<120 && state.collision_replay && state.collision_replay->playing;++i) {
+        advance_studio(state,.1);
+        crossed|=state.session.snapshot().time>event.time;
+    }
+    assert(crossed && state.collision_replay && !state.collision_replay->playing);
+    assert(!state.session.playing() && state.session.speed()==7);
+    assert(project_document(state.session.project())==saved);
+    assert(replay_studio_collision(state,event));
+    while(state.camera_transition) advance_studio(state,.1);
+    seek_studio_time(state,0);
+    assert(!state.collision_replay);
+
+    auto solar=make_solar_system_project();
+    solar.bodies[3].position=solar.bodies[4].position;
+    StudioState solar_state(solar,"replay-overview.json");
+    solar_state.session.begin_simulation();
+    const auto solar_event=solar_state.session.observed_events().front();
+    assert(replay_studio_collision(solar_state,solar_event));
+    while(solar_state.camera_transition) advance_studio(solar_state,.1);
+    select_studio_overview(solar_state,StudioOverview::FullSystem);
+    assert(!solar_state.collision_replay && solar_state.camera_transition);
+    while(solar_state.camera_transition) advance_studio(solar_state,.1);
+    assert(solar_state.render.camera.zoom==.55);
+
+    Project large;
+    large.view_extent=2;large.display_scale=1;
+    large.bodies={{"a","A",2,.1,{0,0},{0,0},{}},
+                  {"b","B",1,1,{.9,0},{0,0},{}}};
+    StudioState large_state(large,"large-impact-replay.json");
+    large_state.session.begin_simulation();
+    const auto large_event=large_state.session.observed_events().front();
+    assert(replay_studio_collision(large_state,large_event));
+    assert(large_state.camera_transition->to.zoom>.8);
 }
 
 // Exercise the same render/UI order as the desktop with actual mouse events.
@@ -155,6 +272,79 @@ struct StudioUiTest {
         return text.str();
     }
 };
+
+static void test_difference_controls_and_pending_trace() {
+    StudioUiTest ui;
+    auto& state = ui.state;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ImGuiID exit_button = 0;
+    for (ImGuiWindow* window : GImGui->Windows) {
+        if (std::strstr(window->Name, "/##scene_")) exit_button = window->GetID("Exit");
+    }
+    assert(exit_button);
+    capture_studio_design_reference(state);
+    state.compare_design = true;
+    assert(ui.text().find("Find difference") == std::string::npos);
+    assert(state.frame_cache.frame->panel_count == 2);
+    state.compare_modes = state.inspect_pixel = state.select_pixel_tab = true;
+    select_studio_pixel(state, 80, 12);
+    ui.draw(); ui.draw();
+    assert(ui.text().find("Find difference") != std::string::npos);
+    request_studio_difference(state);
+    ui.draw();
+    assert(state.differences.index == 0);
+    assert(ui.text().find("Next difference") != std::string::npos);
+    const int first_x = state.selected_pixel_x, first_y = state.selected_pixel_y;
+    for (int i = 0; i < 100 && !state.measurement.ready; ++i) ui.draw();
+    assert(state.measurement.ready);
+    request_studio_difference(state);
+    ui.draw(); ui.draw();
+    assert(state.differences.index == 1 && ui.text().find("[ Exit ]") != std::string::npos);
+    const int next_x = state.selected_pixel_x, next_y = state.selected_pixel_y;
+    const auto renders = state.frame_cache.render_count;
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true); ui.draw();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false); ui.draw();
+    assert(state.differences.index == 1 && state.selected_pixel_x == next_x &&
+           state.selected_pixel_y == next_y);
+    ImGui::ActivateItemByID(exit_button); ui.draw();
+    const auto dismissed = ui.text();
+    assert(dismissed.find("[ Exit ]") == std::string::npos &&
+           dismissed.find("Find difference") != std::string::npos);
+    assert(!state.differences.is_open() && state.compare_modes && state.inspect_pixel);
+    assert(state.selected_pixel_x == next_x && state.selected_pixel_y == next_y);
+    assert(state.frame_cache.render_count == renders && state.difference_scan_count == 1);
+    request_studio_difference(state);
+    ui.draw();
+    assert(state.differences.index == 0 && state.selected_pixel_x == first_x &&
+           state.selected_pixel_y == first_y && state.difference_scan_count == 1);
+
+    ui.hold_frame = true; // The selected pixel changes before the worker replies.
+    const auto old_trace = *state.frame_cache.frame->trace;
+    select_studio_pixel(state, old_trace.x, old_trace.y + 1);
+    ui.draw();
+    assert(!state.pixel_disclosure.details && state.differences.index == -1);
+    state.pixel_disclosure.details = true;
+    const auto pending = ui.text();
+    assert(pending.find("Updating pixel...") != std::string::npos);
+    assert(pending.find("Left RGB") == std::string::npos &&
+           pending.find("Processing history") == std::string::npos);
+    ui.hold_frame = false;
+    const auto ready = ui.text();
+    assert(ready.find("Left RGB") != std::string::npos);
+    assert(state.frame_cache.frame->trace->y == old_trace.y + 1);
+    assert(state.difference_scan_count == 1);
+
+    state.compare_left = state.compare_right;
+    ui.draw();
+    request_studio_difference(state);
+    assert(ui.text().find("No noticeable difference in this view") != std::string::npos);
+    ImGui::ActivateItemByID(exit_button); ui.draw();
+    assert(ui.text().find("No noticeable difference in this view") == std::string::npos);
+    request_studio_difference(state);
+    assert(ui.text().find("No noticeable difference in this view") != std::string::npos);
+    assert(state.difference_scan_count == 2);
+}
+
 
 static void test_inspector_switches_from_pixel_to_simulation_and_back() {
     StudioUiTest ui;
@@ -303,11 +493,45 @@ static void test_collision_bookmark_click_after_rewind() {
     assert(list);
     ui.click(list->WorkRect.Min.x + 45, list->WorkRect.Min.y + 14);
     assert(!ui.state.session.playing());
-    assert(ui.state.session.snapshot().time >= event.time);
+    assert(ui.state.collision_replay && ui.state.session.snapshot().time < event.time);
+    while(ui.state.camera_transition) ui.draw();
+    seek_studio_time(ui.state,event.time+.05);
     assert(ui.state.session.project().bodies[ui.state.selected].id == "earth");
     assert(ui.state.session.observed_events().size() == 1);
     select_studio_scene_body(ui.state, 4);
     assert(ui.text().find("Merged into Earth") != std::string::npos);
+}
+
+static void test_replay_pause_and_reset_buttons_use_the_replay_clock() {
+    StudioUiTest ui;
+    exit_studio_preset(ui.state);
+    Project project;
+    project.bodies={{"a","A",2,.1,{0,0},{0,0},{}},
+                    {"b","B",1,.1,{1,0},{-1,0},{}}};
+    ui.state.session.replace_project(project);
+    ui.state.session.begin_simulation();
+    ui.state.session.set_speed(5);
+    seek_studio_time(ui.state,1);
+    const auto event=ui.state.session.observed_events().front();
+    assert(replay_studio_collision(ui.state,event));
+    while(ui.state.camera_transition) ui.draw();
+    ui.draw();
+    const float padding=ImGui::GetStyle().FramePadding.x*2;
+    const float spacing=ImGui::GetStyle().ItemSpacing.x;
+    const float play_x=210+ImGui::CalcTextSize("Design").x+padding+spacing;
+    const float y=ImGui::GetStyle().WindowPadding.y+ImGui::GetFrameHeight()/2;
+    ui.click(play_x+12,y);
+    assert(ui.state.collision_replay && !ui.state.collision_replay->playing);
+    const double paused=ui.state.session.snapshot().time;
+    ui.draw();ui.draw();
+    assert(ui.state.session.snapshot().time==paused);
+    ui.click(play_x+12,y);
+    assert(ui.state.collision_replay->playing && ui.state.session.speed()==5);
+    const float reset_x=play_x+ImGui::CalcTextSize("Pause").x+padding+spacing+
+        ImGui::CalcTextSize("Step").x+padding+spacing;
+    ui.click(reset_x+12,y);
+    assert(!ui.state.collision_replay && !ui.state.session.playing());
+    assert(ui.state.session.snapshot().time==0 && ui.state.session.speed()==5);
 }
 
 static void test_collision_demo_inspector_uses_its_temporary_initial_conditions() {
@@ -764,7 +988,7 @@ static void test_design_camera_flight() {
     const RenderCamera world_close = state.camera_transition->to;
     assert(std::abs(world_close.target.x - state.session.project().bodies[3].position.x) < 1e-12);
     assert(world_close.zoom < initial_zoom);
-    const Vec2 earth_position = state.session.project().bodies[3].position;
+    const auto earth_position = state.session.project().bodies[3].position;
     const auto screen_offset = [&](const RenderCamera& camera) {
         return std::hypot(earth_position.x - camera.target.x,
                           earth_position.y - camera.target.y) / camera.zoom;
@@ -873,6 +1097,409 @@ static void test_focus_and_reset_animate_without_losing_playback() {
     assert(std::abs(state.render.camera.zoom - 0.55) < 1e-12);
 }
 
+static void test_roughness_edits_survive_undo_and_redo() {
+    StudioState state(make_solar_system_project(),"roughness-history.json");
+    state.selected=1;
+    auto project=state.session.project();project.bodies[1].design.surface_roughness=.12;
+    assert(apply_studio_edit(state,project,"Surface roughness","mercury"));
+    state.history.finish();
+    assert(state.session.project().bodies[1].design.surface_roughness==.12);
+    assert(undo_studio_edit(state));
+    assert(state.session.project().bodies[1].design.surface_roughness==.7);
+    assert(redo_studio_edit(state));
+    assert(state.session.project().bodies[1].design.surface_roughness==.12);
+}
+
+static void test_solar_size_guard_preserves_physics_and_restores_exaggeration() {
+    auto project = make_solar_system_project();
+    project.display_scale = 8.0;
+    StudioState state(project, "size-guard.json");
+    const auto saved = project_document(state.session.project());
+    const auto snapshot = state.session.snapshot();
+    auto input = make_studio_render_input(state);
+    assert(input.project.display_scale == 1.0);
+    assert(project_document(state.session.project()) == saved);
+    assert(input.snapshot.bodies.size() == snapshot.bodies.size());
+    for (std::size_t i = 0; i < snapshot.bodies.size(); ++i) {
+        assert(input.snapshot.bodies[i].radius == snapshot.bodies[i].radius);
+        assert(input.snapshot.bodies[i].position.x == snapshot.bodies[i].position.x);
+        assert(input.snapshot.bodies[i].position.y == snapshot.bodies[i].position.y);
+    }
+    state.protect_display_sizes = false;
+    assert(make_studio_render_input(state).project.display_scale == 8.0);
+    state.protect_display_sizes = true;
+    begin_studio_design_focus(state, 3);
+    const auto arrival = state.camera_transition->to;
+    while (state.camera_transition) advance_studio(state, .1);
+    input = make_studio_render_input(state);
+    assert(input.project.display_scale == 1.0);
+    assert(std::abs(arrival.zoom * project.view_extent -
+                    input.config.camera.zoom * input.project.view_extent) < 1e-12);
+    begin_studio_simulation(state);
+    while (state.camera_transition) advance_studio(state, .1);
+    state.session.set_playing(false);
+    select_studio_body(state, 6);
+    while (state.camera_transition) advance_studio(state, .1);
+    input = make_studio_render_input(state);
+    assert(input.project.display_scale == 1.0);
+    assert(input.config.camera.zoom < .08);
+    assert(project_document(state.session.project()) == saved);
+
+    StudioState baseline(make_solar_system_project(), "guard-baseline.json");
+    assert(project_document(make_studio_render_input(baseline).project) ==
+           project_document(baseline.session.project()));
+    project.display_scale = .5;
+    StudioState small(project, "guard-small.json");
+    assert(make_studio_render_input(small).project.display_scale == .5);
+    project.solar_system = false;
+    StudioState custom(project, "guard-custom.json");
+    project.display_scale = 8;
+    custom.session.replace_project(project);
+    assert(make_studio_render_input(custom).project.display_scale == 8);
+    activate_studio_preset(baseline, DemoPreset::SaturnRing);
+    assert(make_studio_render_input(baseline).project.display_scale ==
+           baseline.demos.project(baseline.session.project()).display_scale);
+}
+
+static void test_inner_overview_frames_live_inner_planets_without_changing_scene() {
+    StudioState state(make_solar_system_project(), "inner-overview.json");
+    state.render.width = 320; state.render.height = 240;
+    const auto original = project_document(state.session.project());
+    const auto full_input = make_studio_render_input(state);
+    const auto full = render_studio_frame(state, full_input);
+    const auto full_markers = studio_body_markers(full, 9);
+    state.overview = StudioOverview::InnerSystem;
+    reset_studio_view(state);
+    assert(state.camera_transition);
+    while (state.camera_transition) advance_studio(state, .1);
+    auto input = make_studio_render_input(state);
+    assert(input.config.camera.zoom < .3);
+    assert(input.snapshot.bodies.size() == 9);
+    assert(project_document(state.session.project()) == original);
+    const auto frame = render_studio_frame(state, input);
+    const auto markers = studio_body_markers(frame, 9);
+    for (int selected : {1,2,3,4}) {
+        const auto find = [selected](const auto& candidates) {
+            return std::find_if(candidates.begin(), candidates.end(),
+                [selected](const auto& marker) { return marker.body_index == selected; });
+        };
+        const auto inner_marker = find(markers), full_marker = find(full_markers);
+        assert(inner_marker != markers.end() && full_marker != full_markers.end());
+        assert(inner_marker->max_y - inner_marker->min_y >
+               1.8 * (full_marker->max_y - full_marker->min_y));
+    }
+    begin_studio_design_focus(state,3);
+    while (state.camera_transition) advance_studio(state,.1);
+    return_studio_overview(state);
+    while (state.camera_transition) advance_studio(state,.1);
+    assert(std::abs(state.render.camera.zoom-input.config.camera.zoom)<1e-12);
+    begin_studio_simulation(state);
+    while(state.camera_transition) advance_studio(state,.1);
+    assert(state.session.playing());
+    advance_studio(state,.1);
+    input = make_studio_render_input(state);
+    const auto sun = std::find_if(input.snapshot.bodies.begin(),input.snapshot.bodies.end(),
+        [](const auto& body){return body.id=="sun";});
+    assert(input.config.camera.target.x == sun->position.x);
+    assert(input.config.camera.target.y == sun->position.y);
+    select_studio_body(state,3);
+    while(state.camera_transition) advance_studio(state,.1);
+    return_studio_overview(state);
+    while(state.camera_transition) advance_studio(state,.1);
+    assert(state.simulation_follow_id.empty() && state.session.playing());
+    assert(state.render.camera.zoom < .3);
+    state.overview=StudioOverview::FullSystem;
+    reset_studio_view(state);
+    const auto frozen_time=state.session.snapshot().time;
+    advance_studio(state,.1);
+    assert(!state.session.playing() && state.session.snapshot().time==frozen_time);
+    while(state.camera_transition) advance_studio(state,.1);
+    assert(state.session.playing() && state.render.camera.zoom==.55);
+    assert(project_document(state.session.project())==original);
+}
+
+static void test_inner_overview_returns_to_initial_sun_without_camera_jump() {
+    auto project=make_solar_system_project();
+    for(auto& body:project.bodies) body.velocity.x+=1;
+    StudioState state(project,"drifting-sun.json");
+    state.overview=StudioOverview::InnerSystem;
+    begin_studio_simulation(state);
+    while(state.camera_transition) advance_studio(state,.1);
+    seek_studio_time(state,10);
+    assert(make_studio_render_input(state).config.camera.target.x>9);
+    return_studio_design(state);
+    assert(state.camera_transition->to.target.x==0);
+    while(state.camera_transition) advance_studio(state,.1);
+    const auto input=make_studio_render_input(state);
+    assert(state.session.mode()==SessionMode::Design);
+    assert(input.config.camera.target.x==state.render.camera.target.x);
+    assert(input.config.camera.target.y==state.render.camera.target.y);
+    begin_studio_design_focus(state,3);
+    assert(state.camera_transition->from.target.x==input.config.camera.target.x);
+}
+
+static void test_size_guard_keeps_demo_departure_framing() {
+    for(const auto preset:{DemoPreset::EarthTerrain,DemoPreset::SaturnRing}) {
+        for(int destination=0;destination<3;++destination) {
+            auto project=make_solar_system_project();
+            project.display_scale=8;
+            StudioState state(project,"guard-demo.json");
+            state.render.width=128; state.render.height=96;
+            activate_studio_preset(state,preset);
+            const int selected=state.selected;
+            const auto before=make_studio_render_input(state);
+            const auto before_frame=render_studio_frame(state,before);
+            if(destination==0) begin_studio_design_focus(state,selected);
+            else if(destination==1) return_studio_overview(state);
+            else begin_studio_simulation(state);
+            const auto after=make_studio_render_input(state);
+            const auto after_frame=render_studio_frame(state,after);
+            assert(after.project.display_scale==1);
+            const double relative_before=before.project.display_scale/
+                (before.project.view_extent*before.config.camera.zoom);
+            const double relative_after=after.project.display_scale/
+                (after.project.view_extent*after.config.camera.zoom);
+            assert(std::abs(relative_after/relative_before-1)<1e-10);
+            const auto height=[selected](const RenderFrame& frame) {
+                const auto markers=studio_body_markers(frame,9);
+                const auto marker=std::find_if(markers.begin(),markers.end(),
+                    [selected](const auto& item){return item.body_index==selected;});
+                assert(marker!=markers.end());
+                return marker->max_y-marker->min_y+1;
+            };
+            assert(std::abs(height(before_frame)-height(after_frame))<=2);
+        }
+    }
+}
+
+static void test_overview_controls_and_size_guard_invalidate_old_frames() {
+    StudioUiTest ui;
+    exit_studio_preset(ui.state);
+    auto project=ui.state.session.project();
+    project.display_scale=8;
+    ui.state.session.replace_project(project);
+    ui.draw(); ui.draw();
+    ImGuiWindow* scene=nullptr;
+    for(auto* window:GImGui->Windows)
+        if(std::strstr(window->Name,"/##scene_")) scene=window;
+    assert(scene);
+    const float button_height=ImGui::GetFrameHeight();
+    const float spacing=ImGui::GetStyle().ItemSpacing.x;
+    const float full_width=ImGui::CalcTextSize("Full system").x+2*ImGui::GetStyle().FramePadding.x;
+    const float inner_width=ImGui::CalcTextSize("Inner system").x+2*ImGui::GetStyle().FramePadding.x;
+    const float y=scene->WorkRect.Min.y+2*ImGui::GetFrameHeightWithSpacing()+button_height/2;
+    const float x=scene->WorkRect.Min.x;
+    ui.click(x+full_width+spacing+inner_width/2,y);
+    assert(ui.state.overview==StudioOverview::InnerSystem && ui.state.camera_transition);
+    while(ui.state.camera_transition) ui.draw();
+    assert(ui.state.render.camera.zoom<.3);
+    ui.draw();
+    StudioRenderPipeline pipeline;
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    do {
+        pipeline.update(ui.state,make_studio_render_input(ui.state),ui.now);
+        assert(std::chrono::steady_clock::now()<deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while(!studio_frame_can_interact(ui.state));
+    assert(studio_frame_can_interact(ui.state));
+    set_studio_size_protection(ui.state,false);
+    assert(!studio_frame_can_interact(ui.state));
+    ui.draw();
+    assert(make_studio_render_input(ui.state).project.display_scale==8);
+    ui.click(x+full_width+spacing+inner_width+spacing+button_height/2,y);
+    assert(ui.state.protect_display_sizes);
+    assert(make_studio_render_input(ui.state).project.display_scale==1);
+    ui.click(x+full_width/2,y);
+    assert(ui.state.overview==StudioOverview::FullSystem && ui.state.camera_transition);
+    while(ui.state.camera_transition) ui.draw();
+    assert(ui.state.render.camera.zoom==.55);
+    assert(ui.text().find("Illustrative sizes")!=std::string::npos);
+
+    ui.state.session.begin_simulation();
+    ui.state.session.set_playing(false);
+    select_studio_body(ui.state,3);
+    while(ui.state.camera_transition) advance_studio(ui.state,.1);
+    const auto protected_input=make_studio_render_input(ui.state);
+    set_studio_size_protection(ui.state,false);
+    const auto original_input=make_studio_render_input(ui.state);
+    assert(std::abs(original_input.config.camera.zoom/protected_input.config.camera.zoom-8)<1e-10);
+    assert(!ui.state.session.playing() && ui.state.simulation_follow_id=="earth");
+}
+
+static void test_simulation_closeup_tracks_live_state_and_keeps_scene() {
+    StudioState state(make_solar_system_project(), "simulation-follow.json");
+    const auto original = project_document(state.session.project());
+    state.session.begin_simulation();
+    state.render.width = 96;
+    state.render.height = 72;
+    for (int selected : {1, 3, 6}) {
+        select_studio_body(state, selected);
+        assert(state.camera_transition && !state.session.playing());
+        while (state.camera_transition) advance_studio(state, 0.1);
+        assert(state.session.playing());
+        assert(!state.design_view);
+        const auto id = state.session.project().bodies[selected].id;
+        assert(state.simulation_follow_id == id);
+        auto input = make_studio_render_input(state);
+        // The close-up keeps every simulated body and the original lighting/model.
+        assert(input.snapshot.bodies.size() == 9);
+        assert(project_document(input.project) == original);
+        assert(input.config.camera.zoom < 0.08);
+        const auto frame = render_studio_frame(state, input);
+        const auto markers = studio_body_markers(frame, 9);
+        const auto marker = std::find_if(markers.begin(), markers.end(),
+            [&](const auto& candidate) { return candidate.body_index == selected; });
+        assert(marker != markers.end());
+        // Bounds include both endpoint pixels; filtered rings can cover one extra surface row.
+        assert(marker->max_y - marker->min_y + 1 > input.config.height / 4);
+        assert(frame.body_index[(input.config.height / 2) * input.config.width + input.config.width / 2] == selected);
+
+        const auto start = input.config.camera.target;
+        advance_studio(state, 0.1);
+        input = make_studio_render_input(state);
+        const auto body = std::find_if(input.snapshot.bodies.begin(), input.snapshot.bodies.end(),
+            [&](const auto& candidate) { return candidate.id == id; });
+        assert(body != input.snapshot.bodies.end());
+        assert(input.config.camera.target.x == body->position.x && input.config.camera.target.y == body->position.y);
+        assert(input.config.camera.target.x != start.x || input.config.camera.target.y != start.y);
+        // Reselecting the followed body preserves inspection and the user's view.
+        state.inspect_pixel = true;
+        state.selected_pixel_x = 48;
+        select_studio_body(state, selected);
+        assert(!state.camera_transition && state.inspect_pixel && state.selected_pixel_x == 48);
+    }
+    state.session.set_playing(false);
+    const auto paused = make_studio_render_input(state);
+    advance_studio(state, 0.1);
+    assert(make_studio_render_input(state).config.camera.target.x == paused.config.camera.target.x);
+    seek_studio_time(state, 2.0);
+    auto sought = make_studio_render_input(state);
+    assert(sought.config.camera.target.x == sought.snapshot.bodies[6].position.x);
+    assert(sought.config.camera.target.y == sought.snapshot.bodies[6].position.y);
+    assert(sought.config.camera.target.x != paused.config.camera.target.x);
+    state.compare_modes = true;
+    const auto frozen = make_studio_render_input(state);
+    advance_studio(state, 0.1);
+    assert(make_studio_render_input(state).snapshot.time == frozen.snapshot.time);
+    assert(make_studio_render_input(state).config.camera.target.x == frozen.config.camera.target.x);
+    state.compare_modes = false;
+    state.session.step(0.025);
+    sought = make_studio_render_input(state);
+    assert(sought.config.camera.target.x == sought.snapshot.bodies[6].position.x);
+    state.session.reset_simulation();
+    sought = make_studio_render_input(state);
+    assert(sought.snapshot.time == 0.0);
+    assert(sought.config.camera.target.x == sought.snapshot.bodies[6].position.x);
+    return_studio_overview(state);
+    assert(state.simulation_follow_id.empty() && state.camera_transition);
+    while (state.camera_transition) advance_studio(state, 0.1);
+    assert(state.render.camera.target.x == 0.0 && state.render.camera.target.y == 0.0);
+    assert(!state.session.playing());
+    assert(project_document(state.session.project()) == original);
+    focus_studio_selected(state);
+    while (state.camera_transition) advance_studio(state, 0.1);
+    return_studio_design(state);
+    while (state.camera_transition) advance_studio(state, 0.1);
+    assert(state.simulation_follow_id.empty() && state.session.mode() == SessionMode::Design);
+}
+
+static void test_simulation_closeup_mouse_controls() {
+    StudioUiTest ui;
+    exit_studio_preset(ui.state);
+    ui.state.session.begin_simulation();
+    select_studio_body(ui.state, 3);
+    while (ui.state.camera_transition) ui.draw();
+    ui.state.session.set_playing(false);
+    ui.draw();
+    assert(ui.text().find("Back to system") != std::string::npos);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(600, 320);
+    ui.draw();
+    const double zoom = ui.state.render.camera.zoom;
+    io.AddMouseWheelEvent(0.0f, 1.0f);
+    ui.draw();
+    assert(ui.state.render.camera.zoom < zoom);
+    assert(ui.state.render.camera.zoom < 0.08);
+    const double yaw = ui.state.render.camera.yaw;
+    io.AddMouseButtonEvent(1, true);
+    ui.draw();
+    io.AddMousePosEvent(640, 340);
+    ui.draw();
+    io.AddMouseButtonEvent(1, false);
+    ui.draw();
+    assert(ui.state.render.camera.yaw > yaw);
+    assert(ui.state.simulation_follow_id == "earth");
+}
+
+static void test_simulation_follow_scroll_preserves_direction_at_view_scales() {
+    struct ViewCase { double extent, scale; };
+    for (const ViewCase view : {ViewCase{19.0, 1.0}, ViewCase{1.0, 2.0}, ViewCase{1.0, 8.0}}) {
+        StudioUiTest ui;
+        exit_studio_preset(ui.state);
+        auto project = ui.state.session.project();
+        project.view_extent = view.extent;
+        project.display_scale = view.scale;
+        ui.state.session.replace_project(project);
+        ui.state.protect_display_sizes = false; // Exercise the original unrestricted size range.
+        ui.state.session.begin_simulation();
+        ui.state.session.set_playing(false);
+        select_studio_body(ui.state, 6);
+        while (ui.state.camera_transition) advance_studio(ui.state, 0.1);
+        ui.draw(); ui.draw();
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(600, 320);
+        ui.draw();
+        const double initial_zoom = ui.state.render.camera.zoom;
+
+        // Zooming out must move smoothly away, even when the close-up starts above 3.
+        io.AddMouseWheelEvent(0.0f, -1.0f);
+        ui.draw();
+        assert(ui.state.render.camera.zoom > initial_zoom);
+        assert(std::abs(ui.state.render.camera.zoom / initial_zoom - 1.0 / 0.88) < 1e-10);
+        io.AddMouseWheelEvent(0.0f, 1.0f);
+        ui.draw();
+        assert(std::abs(ui.state.render.camera.zoom / initial_zoom - 1.0) < 1e-10);
+
+        // Both ends must saturate without reversing direction or losing the target.
+        io.AddMouseWheelEvent(0.0f, 100.0f);
+        ui.draw();
+        const double closest = ui.state.render.camera.zoom;
+        assert(std::isfinite(closest) && closest > 0.0 && closest < initial_zoom);
+        io.AddMouseWheelEvent(0.0f, 1.0f);
+        ui.draw();
+        assert(ui.state.render.camera.zoom == closest);
+        io.AddMouseWheelEvent(0.0f, -100.0f);
+        ui.draw();
+        const double farthest = ui.state.render.camera.zoom;
+        assert(std::isfinite(farthest) && farthest > initial_zoom);
+        io.AddMouseWheelEvent(0.0f, -1.0f);
+        ui.draw();
+        assert(ui.state.render.camera.zoom == farthest);
+        assert(ui.state.simulation_follow_id == "saturn");
+        assert(!ui.state.session.playing());
+    }
+}
+
+static void test_simulation_follow_exits_when_target_merges() {
+    Project project;
+    project.bodies = {
+        {"sun", "Sun", 10.0, 0.1, {0, 0}, {0, 0}, {}},
+        {"earth", "Earth", 1.0, 0.1, {1.0, 0}, {-1, 0}, {}}
+    };
+    StudioState state(project, "follow-collision.json");
+    state.session.begin_simulation();
+    select_studio_body(state, 1);
+    while (state.camera_transition) advance_studio(state, 0.1);
+    assert(state.simulation_follow_id == "earth");
+    seek_studio_time(state, 1.0);
+    assert(state.session.snapshot().bodies.size() == 1);
+    assert(state.simulation_follow_id.empty());
+    assert(state.notice.find("no longer active") != std::string::npos);
+    assert(state.render.camera.target.x == 0.0 && state.render.camera.target.y == 0.0);
+    focus_studio_selected(state);
+    assert(!state.camera_transition && state.simulation_follow_id.empty());
+}
+
 static void test_collision_demo_exits_to_saved_camera_before_simulation() {
     StudioState state(make_solar_system_project(), "demo-flight.json");
     state.render.camera.yaw = 0.42;
@@ -892,7 +1519,7 @@ static void test_demo_return_keeps_departing_planet_in_view() {
     StudioState state(make_solar_system_project(), "demo-back.json");
     assert(state.selected == 1);
     activate_studio_preset(state, DemoPreset::EarthTerrain);
-    const Vec2 earth = state.session.project().bodies[3].position;
+    const auto earth = state.session.project().bodies[3].position;
     return_studio_overview(state);
     assert(state.demos.active() == DemoPreset::None);
     assert(state.selected == 1 && state.camera_transition);
@@ -1277,16 +1904,223 @@ static void test_storm_drag_cancels_for_unrelated_edit_and_releases_off_body() {
     assert(!begin_studio_storm_drag(s,input,frame,int(point->x),int(point->y)));
 }
 
+static void test_observed_year_spatial_follow_and_analysis() {
+    StudioState state(make_observed_year_project(), "observed-year-test.json");
+    state.render.width = 128;
+    state.render.height = 96;
+    state.session.begin_simulation();
+    select_studio_body(state, 1);
+    while (state.camera_transition) advance_studio(state, .1);
+    state.session.set_playing(false);
+    assert(state.simulation_follow_id == "mercury");
+    assert(studio_timeline_limit(state) == 365);
+    seek_studio_time(state, 273);
+    const auto input = make_studio_render_input(state);
+    const auto mercury = input.snapshot.bodies[1].position;
+    assert(input.config.camera.target.z == mercury.z && mercury.z != 0);
+    const auto frame = render_studio_frame(state, input);
+    assert(frame.body_index[(96/2)*128+128/2] == 1);
+    const auto old_pixels = frame.image.rgb;
+    // Translation along z must translate both camera and full scene identically.
+    auto translated = input;
+    translated.config.camera.target.z += 2;
+    for (auto& body : translated.snapshot.bodies) body.position.z += 2;
+    for (auto& trail : translated.snapshot.trails) for (auto& p : trail.points) p.z += 2;
+    for (auto& trail : translated.snapshot.reference_trails) for (auto& p : trail.points) p.z += 2;
+    assert(render_studio_frame(state, translated).image.rgb == old_pixels);
+    state.compare_modes = true;
+    auto compared = make_studio_render_input(state);
+    assert(compared.config.camera.target.z == mercury.z);
+    const auto comparison = render_studio_frame(state, compared);
+    assert(comparison.panel_count == 2 && comparison.image.width == 128);
+    const auto frozen = state.session.snapshot().time;
+    advance_studio(state, .1);
+    assert(state.session.snapshot().time == frozen);
+    state.compare_modes = false;
+    return_studio_overview(state);
+    while (state.camera_transition) advance_studio(state, .1);
+    assert(state.simulation_follow_id.empty());
+    return_studio_design(state);
+    while (state.camera_transition) advance_studio(state, .1);
+    assert(state.session.mode() == SessionMode::Design);
+}
+
+static void test_running_loaded_dated_project_preserves_diy_physics() {
+    auto project = make_observed_year_project();
+    project.bodies[3].mass *= 2;
+    project.bodies[3].position.x += .01;
+    project.bodies[3].velocity.z += .0001;
+    project.bodies[3].design.relief = 1.7;
+    std::ostringstream saved;
+    write_project(saved, project);
+    std::istringstream input(saved.str());
+    StudioState state(read_project(input), "dated-diy.json");
+    const auto original = project_document(state.session.project());
+    for (int run = 0; run < 2; ++run) {
+        start_studio_simulation_mode(state, StudioSimulationMode::Real2026);
+        while (state.camera_transition) advance_studio(state, .1);
+        state.session.set_playing(false);
+        assert(state.session.mode() == SessionMode::Simulate);
+        assert(project_document(state.session.project()) == original);
+        const auto earth = state.session.snapshot().bodies[3];
+        assert(earth.mass == project.bodies[3].mass);
+        assert(earth.position.x == project.bodies[3].position.x);
+        assert(earth.velocity.z == project.bodies[3].velocity.z);
+        seek_studio_time(state, 20);
+        return_studio_design(state);
+        while (state.camera_transition) advance_studio(state, .1);
+        assert(project_document(state.session.project()) == original);
+    }
+}
+
+static void test_simulation_modes_keep_theoretical_initial_conditions() {
+    auto project = make_solar_system_project();
+    project.bodies[3].position = {4.3, .2, .1};
+    project.bodies[3].mass *= 1.5;
+    project.bodies[3].design.relief = 1.7;
+    StudioState state(project, "mode-selection.json");
+    const auto original = project_document(project);
+    start_studio_simulation_mode(state, StudioSimulationMode::Real2026);
+    while (state.camera_transition) advance_studio(state, .1);
+    assert(state.session.mode() == SessionMode::Simulate);
+    assert(state.session.project().epoch_jd > 0 && state.session.project().duration_days == 365);
+    assert(state.session.project().bodies[3].design.relief == 1.7);
+    seek_studio_time(state, 20);
+    start_studio_simulation_mode(state, StudioSimulationMode::Theoretical);
+    while (state.camera_transition) advance_studio(state, .1);
+    assert(state.session.project().duration_days == 0);
+    assert(project_document(state.session.project()) == original);
+    assert(state.session.snapshot().time == 0);
+    assert(state.session.project().gravitational_constant == 1);
+    advance_studio(state, .1);
+    const double time = state.session.snapshot().time;
+    start_studio_simulation_mode(state, StudioSimulationMode::Theoretical);
+    assert(!state.camera_transition && state.session.snapshot().time == time);
+    return_studio_design(state);
+    while (state.camera_transition) advance_studio(state, .1);
+    assert(project_document(state.session.project()) == original);
+    // A dated file opened directly has no cached DIY project: use original teaching defaults.
+    StudioState dated(make_observed_year_project(), "dated-mode.json");
+    start_studio_simulation_mode(dated, StudioSimulationMode::Theoretical);
+    while (dated.camera_transition) advance_studio(dated, .1);
+    assert(dated.session.project().duration_days == 0);
+    assert(dated.session.project().bodies[3].position.x == make_solar_system_project().bodies[3].position.x);
+}
+
+static void test_simulation_mode_switch_resets_unit_specific_view_state() {
+    for (bool physical : {false, true}) {
+        StudioState state(make_solar_system_project(), "mode-view-reset.json");
+        if (physical) assert(apply_studio_celestial_preset(state, 3));
+        const auto original = project_document(state.session.project());
+        // A mode switch must discard local optics and unfinished velocity edits.
+        state.render.true_scale = state.render.eclipses = state.render.celestial_sky =
+            state.render.tone_mapping = state.render.photographic = true;
+        state.render.exposure_ev = 2;
+        state.render.bloom = .3;
+        state.render.temporal_view = true;
+        state.local_extent = .001;
+        state.follow_selected = state.velocity_tool = true;
+        state.simulation_follow_id = "earth";
+        state.pending_delta = {.001, .002, .003};
+        state.prediction = OrbitPrediction{};
+        start_studio_simulation_mode(state, StudioSimulationMode::Real2026);
+        assert(state.session.project().duration_days == 365);
+        assert(state.theoretical_project && project_document(*state.theoretical_project) == original);
+        assert(state.camera_transition && state.local_extent == 0 && !state.follow_selected);
+        assert(state.simulation_follow_id.empty() && !state.velocity_tool);
+        assert(state.pending_delta.x == 0 && state.pending_delta.y == 0 && state.pending_delta.z == 0);
+        assert(!state.prediction && !state.render.true_scale && !state.render.eclipses &&
+               !state.render.celestial_sky && !state.render.tone_mapping && !state.render.photographic);
+        assert(state.render.exposure_ev == 0 && state.render.bloom == 0 && !state.render.temporal_view);
+        assert(make_studio_render_input(state).project.view_extent == state.session.project().view_extent);
+        while (state.camera_transition) advance_studio(state, .1);
+        start_studio_simulation_mode(state, StudioSimulationMode::Theoretical);
+        assert(project_document(state.session.project()) == original);
+        assert(state.local_extent == 0 && !state.follow_selected && state.simulation_follow_id.empty());
+        assert(state.render.true_scale == physical && state.render.eclipses == physical &&
+               state.render.celestial_sky == physical && state.render.tone_mapping == physical);
+        assert(!state.render.photographic && state.render.exposure_ev == 0 &&
+               state.render.bloom == 0 && !state.render.temporal_view);
+    }
+}
+
+static void test_difference_candidates() {
+    RenderFrame frame;
+    frame.panel_count = 2;
+    auto blank = [&](int w, int h) {
+        frame.image = {2*w, h, std::vector<std::uint8_t>(6*w*h)};
+    };
+    auto gray = [&](int x, int y, int v, bool right = true) {
+        const int col = x + (right ? frame.image.width / 2 : 0);
+        std::fill_n(frame.image.rgb.begin() + (frame.image.width*y + col)*3, 3, v);
+    };
+    auto expect = [&](std::vector<std::pair<int,int>> coords, double threshold = 0.001) {
+        const auto hits = studio_difference_candidates(frame, threshold);
+        assert(hits.size() == coords.size());
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            assert(hits[i].x == coords[i].first && hits[i].y == coords[i].second);
+            assert(hits[i].score > 0 && hits[i].score >= threshold);
+        }
+    };
+    blank(27,9);
+    gray(4,4,240); gray(5,4,200); gray(13,4,160);
+    expect({{4,4},{13,4}});
+    gray(4,4,240,false); gray(5,4,200,false); gray(13,4,160,false);
+    gray(4,4,0); gray(5,4,0); gray(13,4,0);
+    expect({{4,4},{13,4}});
+    blank(27,9);
+    gray(0,0,255); gray(9,0,220); gray(26,8,255);
+    expect({{0,0},{26,8}},1.0);
+    expect({{0,0},{26,8}});
+    blank(54,27);
+    for (int x : {4,13,22,31,40}) gray(x,13,255);
+    gray(53,0,255);
+    expect({{53,0},{4,13},{13,13},{22,13},{31,13}});
+    blank(3,2);
+    expect({},0.0);
+    gray(2,1,255);
+    expect({{2,1}},1.0);
+    gray(2,1,254);
+    expect({},1.0);
+    frame.image.rgb.pop_back();
+    expect({});
+    frame.image.width = 5;
+    expect({});
+    frame.image.width = std::numeric_limits<int>::max()-1;
+    frame.image.height = std::numeric_limits<int>::max();
+    expect({});
+    blank(1,1);
+    frame.image.rgb = {255,0,128, 0,64,128};
+    const double expected_score = (1.0 + std::pow(64.0/255.0, 2.2)) / 3.0;
+    const auto mixed = studio_difference_candidates(frame);
+    assert(mixed.size() == 1 && std::abs(mixed.front().score - expected_score) < 1e-14);
+    expect({{0,0}}, mixed.front().score);
+    expect({}, std::nextafter(mixed.front().score, 1.0));
+    frame.panel_count = 1;
+    expect({});
+}
+
+
 int main() {
+    test_simulation_mode_switch_resets_unit_specific_view_state();
     test_storm_drag_cancels_for_unrelated_edit_and_releases_off_body();
     test_undo_across_planets_restores_a_usable_canvas_tool();
     test_venus_outline_follows_exposed_radar_surface();
     test_canvas_brush_and_storm_drag_use_visible_surface_and_one_undo();
+    test_difference_candidates();
+    test_difference_controls_and_pending_trace();
+    test_running_loaded_dated_project_preserves_diy_physics();
+    test_simulation_modes_keep_theoretical_initial_conditions();
+    test_observed_year_spatial_follow_and_analysis();
+    test_reference_comparison_clears_when_leaving_design_focus();
+    test_design_reference_light_and_brush_feedback();
     test_old_frame_markers_do_not_relabel_a_changed_catalog();
     test_collision_demo_inspector_uses_its_temporary_initial_conditions();
     test_orbit_tab_does_not_paint_the_closeup();
     test_collision_bookmark_click_after_rewind();
+    test_replay_pause_and_reset_buttons_use_the_replay_clock();
     test_collision_replay_pauses_selects_survivor_and_keeps_design();
+    test_collision_replay_runs_continuously_and_preserves_normal_speed();
     test_inspector_switches_from_pixel_to_simulation_and_back();
     test_analysis_hides_scene_annotations_and_guides_the_tool();
     test_reselecting_closeup_keeps_pixel_analysis();
@@ -1307,6 +2141,16 @@ int main() {
     test_design_camera_flight();
     test_simulation_waits_for_return_flight();
     test_focus_and_reset_animate_without_losing_playback();
+    test_simulation_closeup_tracks_live_state_and_keeps_scene();
+    test_solar_size_guard_preserves_physics_and_restores_exaggeration();
+    test_roughness_edits_survive_undo_and_redo();
+    test_inner_overview_frames_live_inner_planets_without_changing_scene();
+    test_inner_overview_returns_to_initial_sun_without_camera_jump();
+    test_size_guard_keeps_demo_departure_framing();
+    test_overview_controls_and_size_guard_invalidate_old_frames();
+    test_simulation_closeup_mouse_controls();
+    test_simulation_follow_scroll_preserves_direction_at_view_scales();
+    test_simulation_follow_exits_when_target_merges();
     test_collision_demo_exits_to_saved_camera_before_simulation();
     test_demo_return_keeps_departing_planet_in_view();
     test_demo_reset_returns_to_preset_pose();

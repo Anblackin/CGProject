@@ -2,6 +2,7 @@
 #include "planet_sandbox/sculpt.h"
 #include "planet_sandbox/texture.h"
 #include "planet_sandbox/planet_visual.h"
+#include "planet_sandbox/impact_visual.h"
 #include "triangle_coverage.h"
 #include "planet_sandbox/surface_mesh.h"
 #include "planet_sandbox/celestial_dynamics.h"
@@ -138,6 +139,10 @@ struct Material {
     const Texture* color_map = nullptr;
     const Texture* cloud_map = nullptr;
     const Texture* ring_map = nullptr;
+    bool texture_filtering = false;
+    double projected_radius=0;
+    SphereMeshDetail mesh_detail;
+    bool adaptive_geometry=false;
     bool cloud_pass = false;
     bool venus_surface_pass = false;
     bool venus_cloud_pass = false;
@@ -152,6 +157,7 @@ struct Material {
     Vec3 center{}, light{-0.4, 0.55, 0.75}, pole{0, 1, 0}, ring_normal{0, .89, -.46};
     double radius = 1.0, envelope = 1.0, cloud_radius = 1.018;
     const VisualDetailMap* detail = nullptr;
+    std::vector<ImpactSurfacePatch> impact_patches;
 };
 
 SolarVisibility light_at(const Material& m,Vec3 world) {
@@ -233,6 +239,7 @@ double ring_opacity(const Material& m, double radial, double footprint = 0) {
 }
 
 double cloud_mask(const Material& m, double u, double v, double lod = 0) {
+    if(lod<=0) return sample_texture_rgb_mean(*m.cloud_map,u+m.design->cloud_motion*m.time*.006,v);
     const auto cloud = sample_texture_filtered(*m.cloud_map, u + m.design->cloud_motion * m.time * .006, v, lod);
     return (cloud[0] + cloud[1] + cloud[2]) / 3.0;
 }
@@ -252,7 +259,8 @@ double cloud_transmission(const Material& m, Vec3 world, double lod = 0) {
     const double v=std::acos(std::clamp(local.y,-1.0,1.0))/pi;
     const double mask = (cloud_mask(m, u, v, lod) * 2 + cloud_mask(m, u + .0015, v, lod) +
                          cloud_mask(m, u - .0015, v, lod)) * .25;
-    return 1.0 - m.design->cloud_shadow * m.design->cloud_opacity * mask * .82;
+    const double transmitted=cloud_light_transmission(mask,m.design->cloud_opacity,dot(hit,m.light));
+    return 1-m.design->cloud_shadow*(1-transmitted);
 }
 
 Vec3 detailed_normal(const Material& m, double u, double v, Vec2 source, Vec3 normal, Vec3 world) {
@@ -273,6 +281,7 @@ Vec3 detailed_normal(const Material& m, double u, double v, Vec2 source, Vec3 no
     double amplitude = m.kind == BodyKind::Earth ? .012 : m.kind == BodyKind::Mars ? .045 :
                        m.kind == BodyKind::Mercury ? .035 : .012;
     amplitude *= d.surface_detail * (m.venus_surface_pass ? d.radar_relief : d.relief) * fade;
+    if(m.texture_filtering) amplitude*=smoothstep(20,40,m.projected_radius);
     const double du = std::clamp(slope.x * amplitude / (2 * pi * std::max(.12, latitude)), -.65, .65);
     const double dv = std::clamp(slope.y * amplitude / pi, -.65, .65);
     return perturb_visual_normal(normal, radial, m.pole, du, dv);
@@ -326,11 +335,9 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
         if (material.kind == BodyKind::Mars) {
             color = mix(color, {0.68, 0.30, 0.13}, design.dust_opacity * 0.78);
         }
-        if (material.kind == BodyKind::Earth && design.ice_extent > 0.0) {
-            const double polar = std::abs(0.5 - v) * 2.0;
-            color = mix(color, {0.82, 0.88, 0.91},
-                        design.ice_extent * smoothstep(0.72, 0.96, polar));
-        }
+        const double ice=material.kind==BodyKind::Earth?
+            design.ice_extent*smoothstep(.72,.96,std::abs(.5-v)*2):0;
+        if(ice>0) color=mix(color,{.82,.88,.91},ice);
         if (material.emissive) return scale(color, .94 + .06 * std::max(0.0, dot(normal, material.light)));
         const Vec3 detail_normal = detailed_normal(material, u, v, source, normal, world);
         const double unresolved = std::max(std::hypot(mapped.dx.x * 512, mapped.dx.y * 256),
@@ -348,13 +355,25 @@ Color surface_color(const Material& material, double u, double v, Vec3 normal, V
                 const double b = ring_plane_radius((world + footprint.world_dy - material.center) * (1.0 / material.radius),
                                                     material.light, material.ring_normal);
                 const double width = std::min(.2, (std::abs(a - distance) + std::abs(b - distance)) / 1.25);
-                transmission *= 1.0 - .90 * ring_opacity(material, (distance - 1.18) / 1.25, width);
+                transmission *= ring_light_transmission(
+                    ring_opacity(material,(distance-1.18)/1.25,width),dot(material.ring_normal,material.light));
             }
         }
-        Color lit = scale(color, .025 + .975 * diffuse * transmission * material.direct_light);
+        const double ocean=material.kind==BodyKind::Earth?
+            smoothstep(texel[0]*1.25,texel[0]*1.25+.12,texel[2])*
+                (1-smoothstep(.18,.42,texel[1]))*(1-ice):0;
+        const bool rocky=material.kind==BodyKind::Mercury || material.kind==BodyKind::Earth ||
+            material.kind==BodyKind::Mars || material.venus_surface_pass;
+        double surface_diffuse=diffuse,surface_specular=0;
+        if(rocky) {
+            const auto response=rock_surface_reflectance(normal,material.light,view,
+                design.surface_roughness,ocean,ice);
+            surface_diffuse=response.diffuse;
+            surface_specular=response.specular*transmission*material.direct_light;
+        }
+        Color lit = scale(color, .025 + .975 * surface_diffuse * transmission * material.direct_light);
+        lit.r+=surface_specular*.92;lit.g+=surface_specular*.96;lit.b+=surface_specular;
         if (material.kind == BodyKind::Earth) {
-            const double ocean = smoothstep(texel[0] * 1.25, texel[0] * 1.25 + .12, texel[2]) *
-                                 (1 - smoothstep(.18, .42, texel[1]));
             const Vec3 half = normalize(view + material.light);
             const double fresnel = .025 + .32 * std::pow(1 - std::max(0.0, dot(normal, view)), 5);
             const double specular = std::pow(std::max(0.0, dot(normal, half)), 100) * ocean * fresnel * 3 * transmission * material.direct_light;
@@ -384,10 +403,18 @@ struct Fragment {
     SolarVisibility sunlight;
 };
 
+Color impact_surface_color(const Material& material,Color color,double u,double v) {
+    if(material.impact_patches.empty()) return color;
+    const auto response=sample_impact_surface(material.impact_patches,u,v);
+    return {color.r*(1-response.darkening)+response.emission[0],
+            color.g*(1-response.darkening)+response.emission[1],
+            color.b*(1-response.darkening)+response.emission[2]};
+}
+
 Fragment shade_base(const Material& material, double u, double v, Vec3 normal, Vec3 world, Vec3 view, bool ring,
                          const ShaderFootprint& footprint = {}) {
     if (material.venus_cloud_pass) {
-        Color color = surface_color(material, u, v, normal, world, view, footprint);
+        Color color = impact_surface_color(material,surface_color(material,u,v,normal,world,view,footprint),u,v);
         const double rim = std::pow(1 - std::max(0.0, dot(normal, view)), 3) *
                            smoothstep(-.12, .25, dot(normal, material.light)) *
                            material.design->atmosphere_density * .18 * material.direct_light;
@@ -400,12 +427,14 @@ Fragment shade_base(const Material& material, double u, double v, Vec3 normal, V
         const double mask = cloud_mask(material, u, v, lod);
         const double du = cloud_mask(material, u + .0015, v, lod) - cloud_mask(material, u - .0015, v, lod);
         const double dv = cloud_mask(material, u, v + .003, lod) - cloud_mask(material, u, v - .003, lod);
-        const Vec3 cloud_normal = perturb_visual_normal(normal, normal, material.pole, du * .7, dv * .7);
-        const double diffuse = std::max(0.0, dot(cloud_normal, material.light));
-        const double alpha = 1 - std::exp(-material.design->cloud_opacity * mask * 2.0 /
-                                           std::max(.35, dot(normal, view)));
-        const double brightness = .025 + .975 * diffuse * material.direct_light;
-        return {scale({.93, .96, 1.0}, brightness), alpha < .005 ? 0.0 : alpha, FragmentBlend::Cloud};
+        // Convert existing mask differences into spherical slopes, fading at the poles.
+        const double latitude=std::sin(pi*v),fade=smoothstep(0,.15,latitude);
+        const double longitude_slope=std::clamp(du/.003*.008/(2*pi*std::max(.12,latitude)),-.4,.4)*fade;
+        const double latitude_slope=std::clamp(dv/.006*.008/pi,-.4,.4)*fade;
+        const Vec3 cloud_normal=perturb_visual_normal(normal,normal,material.pole,longitude_slope,latitude_slope);
+        const auto reflected=cloud_reflectance(mask,material.design->cloud_opacity,
+            dot(normal,material.light),dot(cloud_normal,material.light),dot(normal,view),dot(material.light,view));
+        return {scale({.93,.96,1.0},(.025+(reflected.brightness-.025)*material.direct_light)),reflected.alpha<.005?0.0:reflected.alpha,FragmentBlend::Cloud};
     }
     if (ring && material.ring_map) {
         const auto texel = sample_texture_filtered(*material.ring_map, u, v, texture_lod(*material.ring_map, footprint), false);
@@ -413,8 +442,9 @@ Fragment shade_base(const Material& material, double u, double v, Vec3 normal, V
         const Vec3 relative = (world - material.center) * (1.0 / material.radius);
         const double width = (std::sqrt(dot(footprint.world_dx, footprint.world_dx)) +
                                std::sqrt(dot(footprint.world_dy, footprint.world_dy))) / material.radius;
-        const double visibility = .025 + .975 * planet_light_visibility(relative, material.light, 1.0, width);
-        const double light = .06 + .94 * std::sqrt(std::abs(dot(normal, material.light))) * visibility * material.direct_light;
+        const double visibility = planet_light_visibility(relative, material.light, 1.0, width);
+        const double reflected=ring_reflectance(alpha,dot(normal,material.light),dot(normal,view),visibility);
+        const double light=.025+(reflected-.025)*material.direct_light;
         return {scale({std::pow(texel[0], 2.2), std::pow(texel[1], 2.2),
                  std::pow(texel[2], 2.2)}, light), alpha < 0.03 ? 0.0 : alpha,
                 FragmentBlend::Alpha};
@@ -426,7 +456,7 @@ Fragment shade_base(const Material& material, double u, double v, Vec3 normal, V
     }
     const double stripe = 0.5 + 0.5 * std::sin(u * 26.0 * pi);
     return {ring ? scale(mix(material.secondary, material.primary, stripe), 0.72)
-                 : surface_color(material, u, v, normal, world, view, footprint), 1.0, FragmentBlend::Opaque};
+                 : impact_surface_color(material,surface_color(material,u,v,normal,world,view,footprint),u,v), 1.0, FragmentBlend::Opaque};
 }
 
 Fragment shade_fragment(const Material& source,double u,double v,Vec3 normal,Vec3 world,Vec3 view,bool ring,
@@ -589,6 +619,7 @@ public:
         if(config.workers==0 && config.width*config.height<16384)worker_count_=1;
         deferred_=worker_count_>1;
         bins_.resize(((config.width+tile_size-1)/tile_size)*((config.height+tile_size-1)/tile_size));
+        astronomical_ = project.duration_days > 0;
         const double yaw = config.camera.yaw, pitch = config.camera.pitch;
         view_direction_ = {std::sin(yaw) * std::cos(pitch), std::sin(pitch),
                            std::cos(yaw) * std::cos(pitch)};
@@ -848,7 +879,7 @@ private:
         const auto& at=point.attributes;
         const auto fragment=shade_fragment(material,at.u,at.v,at.normal,at.world,
                                            normalize(camera_position_-at.world),ring,
-                                           config_.filter_shading ? differentials.at(p, at, config_.sampling) : ShaderFootprint{});
+                                           config_.filter_shading && config_.texture_filtering ? differentials.at(p, at, config_.sampling) : ShaderFootprint{});
         ++shade_evaluations_;
         if(event) event->shading.push_back({point.position,rgb(fragment.color),fragment.alpha,
                                            point.location,point.center_issue,point.centroid_issue});
@@ -956,7 +987,7 @@ private:
                     if (!cached || config_.sampling != SamplingMode::MSAA4) {
                         cached_fragment = shade_fragment(material, u, v, normal, world,
                                                           normalize(camera_position_ - world), ring,
-                            config_.filter_shading ? differentials.at(p, {depth, u, v, normal, world, true},
+                            config_.filter_shading && config_.texture_filtering ? differentials.at(p, {depth, u, v, normal, world, true},
                                                                      config_.sampling) : ShaderFootprint{});
                         ++shade_evaluations_;
                         cached = true;
@@ -1010,7 +1041,7 @@ public:
             return;
         }
         for (std::size_t segment = 1; segment < trail.points.size(); ++segment) {
-            const double plane = config_.true_scale ? 0 : surface == TraceSurface::ReferenceTrail ? -0.07 : -0.05;
+            const double plane = (config_.true_scale || astronomical_) ? 0 : surface == TraceSurface::ReferenceTrail ? -0.07 : -0.05;
             Vec3 world_a{trail.points[segment - 1].x, trail.points[segment - 1].y, trail.points[segment - 1].z+plane};
             Vec3 world_b{trail.points[segment].x, trail.points[segment].y, trail.points[segment].z+plane};
             const double depth_a = camera_depth(world_a);
@@ -1190,6 +1221,50 @@ public:
         }
     }
 
+    void impact(const ImpactSprite& sprite, std::uint64_t id) {
+        const Vec3 center{sprite.x,sprite.y,sprite.z};
+        ScreenVertex projected{};
+        if(!project(center,projected)) return;
+        const double size=image_scale_*sprite.radius/projected.depth;
+        if(!std::isfinite(size) || size<=0 || projected.x+size<0 || projected.y+size<0 ||
+           projected.x-size>=config_.width || projected.y-size>=config_.height) return;
+        const int x0=static_cast<int>(std::clamp(std::floor(projected.x-size),0.0,double(config_.width-1)));
+        const int x1=static_cast<int>(std::clamp(std::ceil(projected.x+size),0.0,double(config_.width-1)));
+        const int y0=static_cast<int>(std::clamp(std::floor(projected.y-size),0.0,double(config_.height-1)));
+        const int y1=static_cast<int>(std::clamp(std::ceil(projected.y+size),0.0,double(config_.height-1)));
+        if(deferred_) {
+            enqueue(x0,y0,x1,y1,[sprite,id](Rasterizer& r){r.impact(sprite,id);});
+            return;
+        }
+        for(int y=std::max(y0,tile_y0_);y<=std::min(y1,tile_y1_);++y)
+            for(int x=std::max(x0,tile_x0_);x<=std::min(x1,tile_x1_);++x) {
+            TraceEvent* event=nullptr;
+            bool cached=false; double opacity=0;
+            for(int s=0;s<sample_count_;++s) {
+                const auto offset=sample_offset(sample_count_,s);
+                const double dx=(x+offset.x-projected.x)/size,dy=(y+offset.y-projected.y)/size;
+                const double r2=dx*dx+dy*dy;
+                if(r2>=1) continue;
+                auto& sample=samples_[(static_cast<std::size_t>(y)*config_.width+x)*sample_count_+s];
+                auto* step=record_coverage(event,x,y,s,TracePrimitive::Impact,id,sprite.body_index,TraceSurface::Impact);
+                record_depth(step,projected.depth,sample.depth);
+                if(projected.depth>=sample.depth) continue;
+                if(config_.sampling!=SamplingMode::MSAA4 || !cached) {
+                    opacity=std::clamp(sprite.opacity*std::exp(-r2*4)*(1-r2),0.0,1.0);
+                    ++shade_evaluations_;cached=true;
+                    if(event) event->shading.push_back({offset,sprite.color,opacity});
+                }
+                if(step) {
+                    step->shading_index=static_cast<int>(event->shading.size())-1;
+                    step->source_rgb=sprite.color;step->alpha=opacity;step->blend=TraceBlend::Alpha;
+                }
+                // Optical feedback changes color only; geometry depth, UV and selection stay intact.
+                sample.color=mix(sample.color,{sprite.color[0],sprite.color[1],sprite.color[2]},opacity);
+                if(step) {step->action=TraceAction::Written;step->after=snapshot_sample(sample,s);}
+            }
+        }
+    }
+
     RenderFrame resolve() const {
         RenderFrame frame;
         frame.shade_evaluations = shade_evaluations_;
@@ -1258,7 +1333,7 @@ public:
 private:
     Rasterizer(Rasterizer& r) : config_(r.config_),sample_count_(r.sample_count_),
         samples_(r.samples_),cloud_bases_(r.cloud_bases_),view_direction_(r.view_direction_),
-        right_(r.right_),up_(r.up_),camera_position_(r.camera_position_),distance_(r.distance_),image_scale_(r.image_scale_) {}
+        right_(r.right_),up_(r.up_),camera_position_(r.camera_position_),distance_(r.distance_),image_scale_(r.image_scale_) {astronomical_=r.astronomical_;}
 
     void enqueue(double x0,double y0,double x1,double y1,std::function<void(Rasterizer&)> command) {
         if(x1<0||y1<0||x0>=config_.width||y0>=config_.height)return;
@@ -1299,6 +1374,7 @@ private:
     bool process_truncated_ = false;
     Vec3 view_direction_{}, right_{}, up_{};
     Vec3 camera_position_{};
+    bool astronomical_ = false;
     double distance_ = 0.0;
     double image_scale_ = 0.0;
 };
@@ -1308,7 +1384,8 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
     const Vec3 center{body.position.x, body.position.y, body.position.z};
     const double radius = body.radius * scale_factor;
     if (!rasterizer.visible_sphere(center, radius * (material.cloud_pass ? material.cloud_radius : material.envelope))) return;
-    const int latitude_steps = material.color_map ? rasterizer.mesh_rows(center, radius) : 16;
+    const int latitude_steps = material.color_map ?
+        (material.adaptive_geometry ? material.mesh_detail.latitude_steps : rasterizer.mesh_rows(center,radius)) : 16;
     const int longitude_steps = latitude_steps * 2;
     const double spin = time * 0.45 +
                         (material.kind == BodyKind::Custom ? material.appearance.seed * 0.017 : 0.0);
@@ -1326,7 +1403,7 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
             ? Vec3{tipped.x*std::cos(.35)+tipped.z*std::sin(.35),tipped.y,
                    -tipped.x*std::sin(.35)+tipped.z*std::cos(.35)} : tipped;
     };
-    if (material.color_map && !material.cloud_pass) {
+    if (material.color_map && !material.cloud_pass && !material.adaptive_geometry) {
         const auto mesh=solar_surface_mesh(material.kind,*material.design,
             material.venus_surface_pass?SolarShapeLayer::VenusRadar:SolarShapeLayer::Visible,latitude_steps);
         std::vector<Vertex> transformed(mesh->vertices.size());
@@ -1348,18 +1425,12 @@ void draw_sphere(Rasterizer& rasterizer, const BodyState& body, const Material& 
             const double phi = 2.0 * pi * col / longitude_steps;
             const Vec3 local{std::sin(theta) * std::cos(phi), std::cos(theta),
                              std::sin(theta) * std::sin(phi)};
-            const Vec3 spun{local.x * c + local.z * s, local.y,
-                            -local.x * s + local.z * c};
-            const Vec3 tilted{spun.x * tilt_c - spun.y * tilt_s,
-                              spun.x * tilt_s + spun.y * tilt_c, spun.z};
             const Vec3 normal = transform(local);
             double relief = 1.0;
             if (material.color_map && !material.cloud_pass) {
-                relief = solar_shape_multiplier(
-                    material.kind, static_cast<double>(col) / longitude_steps,
-                    static_cast<double>(row) / latitude_steps, *material.design,
-                    material.venus_surface_pass ? SolarShapeLayer::VenusRadar :
-                                                  SolarShapeLayer::Visible);
+                const auto layer=material.venus_surface_pass?SolarShapeLayer::VenusRadar:SolarShapeLayer::Visible;
+                relief=mesh_shape_multiplier(material.kind,double(col)/longitude_steps,double(row)/latitude_steps,
+                                              *material.design,layer,material.mesh_detail);
             }
             if (material.cloud_pass) {
                 relief = material.cloud_radius;
@@ -1399,7 +1470,8 @@ void draw_ring(Rasterizer& rasterizer, const BodyState& body, const Material& ma
     const double ring_width = material.ring_map || material.kind == BodyKind::Uranus
         ? material.design->ring_width : material.appearance.ring_width;
     if (ring_width <= 0.0) return;
-    constexpr int segments = 72;
+    const int segments=material.adaptive_geometry?(material.projected_radius>160?144:
+        material.projected_radius>40?96:48):72;
     const double radius = body.radius * scale_factor;
     const double inner = radius * (material.kind == BodyKind::Uranus ? 1.32 : 1.18);
     const double outer = inner + radius * (material.kind == BodyKind::Uranus ? 0.12 :
@@ -1448,6 +1520,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         !std::isfinite(config.camera.target.x) || !std::isfinite(config.camera.target.y) || !std::isfinite(config.camera.target.z) ||
         !std::isfinite(config.near_clip)||config.near_clip<=0||!std::isfinite(config.exposure_ev)||std::abs(config.exposure_ev)>20||
         !std::isfinite(config.bloom)||config.bloom<0||config.bloom>2||
+        !std::isfinite(config.light_azimuth) || !std::isfinite(config.light_elevation) ||
         (config.sampling != SamplingMode::Single && config.sampling != SamplingMode::SSAA4 &&
          config.sampling != SamplingMode::MSAA4 && config.sampling != SamplingMode::SSAA16) ||
         ((config.trace_x != -1 || config.trace_y != -1) &&
@@ -1504,6 +1577,9 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         if(m.spec && m.spec->rotation_period!=0) {
             const auto pole=rotate_body_direction(*m.spec,m.time,{0,0,1});m.pole={pole.x,pole.y,pole.z};
         }
+        if(config.preview_light && sun==snapshot.bodies.end()) m.light={
+            std::sin(config.light_azimuth)*std::cos(config.light_elevation),
+            std::sin(config.light_elevation),std::cos(config.light_azimuth)*std::cos(config.light_elevation)};
         if (!m.design) return;
         m.ring_normal = ring_normal_for(m.kind, *m.design);
         if(m.spec && m.spec->rotation_period!=0)m.ring_normal=m.pole;
@@ -1513,7 +1589,11 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         if (m.kind == BodyKind::Earth) m.cloud_map = &solar_texture(m.kind, AssetLayer::Clouds);
         const double projected_radius = config.height * m.radius /
             (2 * half_fov_tangent * std::max(config.near_clip, rasterizer.camera_depth(m.center) - m.radius));
-        if (detail && projected_radius >= 20 && m.kind != BodyKind::Sun && m.kind!=BodyKind::Custom && m.design->surface_detail > 0) {
+        m.projected_radius=projected_radius;
+        m.adaptive_geometry=config.adaptive_geometry && !config.preview_mesh;
+        if(m.adaptive_geometry) m.mesh_detail=sphere_mesh_detail(projected_radius);
+        m.texture_filtering=config.texture_filtering && config.filter_shading;
+        if (detail && projected_radius >= 20 && m.kind != BodyKind::Sun && m.kind != BodyKind::Custom && m.design->surface_detail > 0) {
             m.detail = &solar_detail_map(m.kind, m.venus_surface_pass ? SolarShapeLayer::VenusRadar :
                                                                  SolarShapeLayer::Visible);
         }
@@ -1560,6 +1640,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         }
         scale_factor=visible_body_radius(project,*found,body.radius,config.true_scale)/body.radius;
         material.spec=&*found;material.id=body.id;
+        if(config.impact_effects) material.impact_patches=impact_surface_patches(*found,snapshot,material.kind);
         configure(material, body, scale_factor, true);
         draw_sphere(rasterizer, body, material, index, scale_factor, snapshot.time);
         const double view_position = body.position.x * std::sin(config.camera.yaw) *
@@ -1619,6 +1700,8 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         material.design = &spec.design;
         material.color_map = &solar_texture(spec.kind, AssetLayer::Color);
         material.time = snapshot.time;
+        if(config.impact_effects && spec.kind==BodyKind::Venus)
+            material.impact_patches=impact_surface_patches(spec,snapshot);
         if (spec.kind == BodyKind::Venus) material.venus_cloud_pass = true;
         else {
             material.cloud_pass = true;
@@ -1637,6 +1720,15 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
         material.kind = spec.kind; material.design = &spec.design;
         configure(material, *atmosphere.body, atmosphere.scale_factor, false);
         rasterizer.atmosphere(material, atmosphere.index);
+    }
+    if(config.impact_effects) {
+        Project impact_project=project;
+        if(config.true_scale) {
+            impact_project.display_scale=1;
+            for(auto& body:impact_project.bodies) body.display_radius=body.radius;
+        }
+        const auto sprites=impact_sprites(impact_project,snapshot);
+        for(std::size_t i=0;i<sprites.size();++i) rasterizer.impact(sprites[i],i);
     }
     rasterizer.execute();
     RenderFrame frame = rasterizer.resolve();

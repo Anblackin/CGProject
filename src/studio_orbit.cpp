@@ -1,4 +1,5 @@
 #include "planet_sandbox/studio_ui.h"
+#include "planet_sandbox/solar_system.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -158,8 +159,13 @@ void update_studio_prediction(StudioState& s) {
         std::optional<VelocityImpulse> pending;
         if(s.pending_delta.x!=0||s.pending_delta.y!=0||s.pending_delta.z!=0)pending=VelocityImpulse{s.session.snapshot().time,s.session.project().bodies[s.selected].id,s.pending_delta};
         auto input=s.session.prediction_input(pending);
-        const double duration=std::min(s.prediction_horizon,100000-s.session.snapshot().time);
-        if(duration<=0)return;
+        const double duration=std::min(s.prediction_horizon,
+            simulation_time_limit(s.session.project())-s.session.snapshot().time);
+        if(duration<=0) {
+            s.prediction=predict_orbit(*input.simulation,s.prediction_horizon,96,input.future);
+            s.prediction_key=key;
+            return;
+        }
         s.prediction_running_key=key;
         s.prediction_job=std::async(std::launch::async,[input=std::move(input),duration]() mutable {
             return predict_orbit(*input.simulation,duration,96,input.future);

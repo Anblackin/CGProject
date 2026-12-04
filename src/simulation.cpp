@@ -23,6 +23,9 @@ namespace planet_sandbox {
 
 struct Simulation::Impl {
     reb_simulation* simulation = nullptr;
+    double time_limit = 100000.0;
+    double trail_interval = 0.0;
+    double last_record = -1.0;
     std::vector<CollisionEvent> events;
     std::vector<BodyTrail> trails;
     std::map<std::string, std::string> registered_bodies;
@@ -55,7 +58,23 @@ struct Simulation::Impl {
                             (catalog_rank(b_id) == catalog_rank(a_id) && b_id < a_id)));
         const std::string survivor = second_wins ? b_id : a_id;
         const std::string absorbed = second_wins ? a_id : b_id;
-        self->events.push_back({simulation->t, survivor, absorbed});
+        const auto& target=second_wins?b:a;
+        const auto& incoming=second_wins?a:b;
+        const double dx=incoming.x-target.x, dy=incoming.y-target.y, dz=incoming.z-target.z;
+        const double distance=std::sqrt(dx*dx+dy*dy+dz*dz);
+        const double vx=incoming.vx-target.vx, vy=incoming.vy-target.vy, vz=incoming.vz-target.vz;
+        const double speed=std::sqrt(vx*vx+vy*vy+vz*vz);
+        const WorldVector normal=distance>1e-12 ? WorldVector{dx/distance,dy/distance,dz/distance}
+            : speed>1e-12 ? WorldVector{-vx/speed,-vy/speed,-vz/speed} : WorldVector{1,0,0};
+        const double total_mass=a.m+b.m;
+        CollisionContact contact;
+        contact.normal=normal;
+        contact.survivor_position={target.x,target.y,target.z};
+        contact.position={target.x+normal.x*target.r,target.y+normal.y*target.r,target.z+normal.z*target.r};
+        contact.velocity={(a.m*a.vx+b.m*b.vx)/total_mass,(a.m*a.vy+b.m*b.vy)/total_mass,(a.m*a.vz+b.m*b.vz)/total_mass};
+        contact.relative_speed=speed;
+        contact.survivor_radius=target.r; contact.absorbed_radius=incoming.r;
+        self->events.push_back({simulation->t, survivor, absorbed, contact});
         const auto outcome = reb_collision_resolve_merge(simulation, collision);
         if (second_wins) reb_particle_set_name(&simulation->particles[first], identity_b->first.c_str());
         self->merge_parent_links(second_wins ? identity_b : identity_a, second_wins ? identity_a : identity_b);
@@ -86,6 +105,8 @@ struct Simulation::Impl {
     }
 
     void record_positions() {
+        if (last_record >= 0 && simulation->t - last_record < trail_interval - 1e-10) return;
+        last_record = simulation->t;
         for (std::size_t i = 0; i < simulation->N; ++i) {
             const auto& particle = simulation->particles[i];
             const auto& id = identity(particle).first;
@@ -110,6 +131,8 @@ Simulation::Simulation(const Project& project) : impl_(new Impl) {
     if (!impl_->simulation) throw std::runtime_error("Could not initialize REBOUND");
     auto* simulation = impl_->simulation;
     simulation->extras = impl_.get();
+    impl_->time_limit = simulation_time_limit(project);
+    impl_->trail_interval = project.duration_days > 0 ? 0.5 : 0.0;
     simulation->G = planet_sandbox::gravitational_constant(project);
     simulation->dt = 0.001;
     simulation->rand_seed=0x504c414eU; // fixed collision-order stream; preserved by checkpoints
@@ -172,6 +195,7 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     if((int(warnings)&~int(REB_BINARYDATA_WARNING_POINTERS))!=0)
         throw std::runtime_error("REBOUND could not copy a complete checkpoint");
     copy->events=impl_->events;copy->trails=impl_->trails;copy->registered_bodies=impl_->registered_bodies;
+    copy->time_limit=impl_->time_limit;copy->trail_interval=impl_->trail_interval;copy->last_record=impl_->last_record;
     copy->legacy_orbit_primary = impl_->legacy_orbit_primary;
     if (copy->simulation->N != impl_->simulation->N) throw std::runtime_error("REBOUND checkpoint lost particles");
     for (std::size_t index = 0; index < copy->simulation->N; ++index) {
@@ -187,6 +211,10 @@ std::unique_ptr<Simulation> Simulation::clone() const {
 
 double Simulation::gravitational_constant() const {
     return impl_->simulation->G;
+}
+
+double Simulation::time_limit() const {
+    return impl_->time_limit;
 }
 
 bool Simulation::uses_legacy_orbit_primary() const {
@@ -211,7 +239,7 @@ void Simulation::apply_impulse(const std::string& body,WorldVec3 delta) {
 }
 
 void Simulation::advance_to(double time) {
-    if (!std::isfinite(time) || time < impl_->simulation->t || time > 100000.0) {
+    if (!std::isfinite(time) || time < impl_->simulation->t || time > impl_->time_limit) {
         throw std::invalid_argument("Target time must be finite, nonnegative, and not earlier than current time");
     }
     if (time == impl_->simulation->t) return;

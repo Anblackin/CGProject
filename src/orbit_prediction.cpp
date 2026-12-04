@@ -7,17 +7,22 @@ namespace planet_sandbox {
 OrbitPrediction predict_orbit(Simulation& simulation,double duration,int samples,
                                const std::vector<VelocityImpulse>& future) {
     const auto start=simulation.snapshot();
-    if(!std::isfinite(duration)||duration<=0||duration>100||start.time+duration>100000||samples<2||samples>256)
+    if(!std::isfinite(duration)||duration<=0||duration>100||samples<2||samples>256)
         throw std::invalid_argument("Prediction duration must be (0,100], with 2..256 samples");
+    duration=std::min(duration,std::max(0.0,simulation.time_limit()-start.time));
     OrbitPrediction result;
     const double gravity=simulation.gravitational_constant();
     const bool legacy_primary=simulation.uses_legacy_orbit_primary();
     for(const auto& b:start.bodies)result.trails.push_back({b.id,{b.position}});
+    if(duration==0) {
+        result.snapshot=start;
+        return result;
+    }
     struct PairState {double closest=1e300,time=0,radial=0;std::string orbiter;bool escaped=false;};
     std::map<std::pair<std::string,std::string>,PairState> pairs;
     std::size_t next=0;
     for(int i=0;i<=samples;++i) {
-        const double target=start.time+duration*i/samples;
+        const double target=std::min(simulation.time_limit(),start.time+duration*i/samples);
         while(next<future.size() && future[next].time<=target) {
             simulation.advance_to(future[next].time);
             simulation.apply_impulse(future[next].body,future[next].delta);++next;

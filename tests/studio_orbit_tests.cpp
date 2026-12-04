@@ -1,15 +1,69 @@
 #include "planet_sandbox/studio_ui.h"
 #include "planet_sandbox/project_recovery.h"
 #include "planet_sandbox/solar_system.h"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <thread>
 #include <imgui_internal.h>
+#include <nlohmann/json.hpp>
 using namespace planet_sandbox;
+static void dated_predictions_stop_at_the_end_of_the_year() {
+    std::stringstream saved;
+    write_project(saved,make_observed_year_project());
+    const auto project=read_project(saved);
+    assert(project.bodies.front().parent_id.empty());
+    for(std::size_t i=1;i<project.bodies.size();++i)assert(project.bodies[i].parent_id=="sun");
+    auto legacy=nlohmann::json::parse(project_document(project));
+    legacy.erase("schema_version");
+    for(auto& body:legacy["bodies"])body.erase("parent_id");
+    const auto imported=project_from_document(legacy.dump());
+    for(std::size_t i=1;i<imported.bodies.size();++i)assert(imported.bodies[i].parent_id=="sun");
+    Simulation start(project);
+    const auto forecast=predict_orbit(start,95,256);
+    assert(std::any_of(forecast.events.begin(),forecast.events.end(),[](const OrbitEvent& event) {
+        return event.kind==OrbitEventKind::Periapsis && event.body=="mercury" && event.other=="sun";
+    }));
+    StudioState state(project,"observed-orbit-tool-test.json");
+    state.selected=3;
+    state.session.begin_simulation();
+    state.session.seek(360);
+    const auto wait_for_prediction=[&] {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(!state.prediction && std::chrono::steady_clock::now()<deadline) {
+            update_studio_prediction(state);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        assert(state.prediction);
+        assert(state.prediction->snapshot.time==365);
+        assert(state.session.snapshot().time<=365);
+    };
+    // The default eight-day horizon crosses the dated simulation's boundary.
+    const auto near_end=state.session.predict(8,8);
+    assert(near_end.snapshot.time==365 && state.session.snapshot().time==360);
+    wait_for_prediction();
+    assert(state.session.snapshot().time==360);
+    assert(state.prediction->trails.front().points.size()>1);
+
+    state.session.seek(365);
+    const auto terminal=state.session.predict(8,8);
+    assert(terminal.snapshot.time==365 && terminal.events.empty());
+    assert(terminal.trails.size()==terminal.snapshot.bodies.size());
+    for(const auto& trail:terminal.trails)assert(trail.points.size()==1);
+    update_studio_prediction(state);
+    wait_for_prediction();
+    assert(state.prediction->events.empty());
+    for(const auto& trail:state.prediction->trails)assert(trail.points.size()==1);
+    const auto key=state.prediction_key;
+    update_studio_prediction(state);
+    assert(state.prediction && state.prediction_key==key && !state.prediction_job.valid());
+}
 int main() {
+    dated_predictions_stop_at_the_end_of_the_year();
     StudioState state(make_solar_system_project(),"orbit-tool-test.json");state.selected=3;
     state.session.begin_simulation();state.session.set_playing(false);
     state.render.width=320;state.render.height=240;
@@ -92,8 +146,12 @@ int main() {
         unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
         const auto input=make_studio_render_input(state);const auto frame=render_studio_frame(state,input);
         const auto draw=[&]{ImGui::NewFrame();draw_studio(state,1,input,frame,false);ImGui::Render();};
-        draw();draw();io.AddMousePosEvent(175,276);draw();
-        io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();
+        draw();draw();
+        ImGuiWindow* sidebar=nullptr;
+        for(ImGuiWindow* window:ImGui::GetCurrentContext()->Windows)
+            if(std::string(window->Name).find("##sidebar")!=std::string::npos)sidebar=window;
+        assert(sidebar);
+        ImGui::ActivateItemByID(sidebar->GetID("Load"));draw();
         assert(state.pending_load); // paused experiment can open the load/discard prompt
         ImGui::DestroyContext();
     }

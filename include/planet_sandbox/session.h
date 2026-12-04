@@ -25,6 +25,8 @@ public:
     SceneSnapshot snapshot() const { return simulation_->snapshot(); }
     std::optional<SceneSnapshot> reference_snapshot() const;
     const std::vector<CollisionEvent>& observed_events() const { return observed_events_; }
+    std::size_t checkpoint_count() const {return checkpoints_.size();}
+    double last_seek_origin() const {return last_seek_origin_;}
 
     void replace_project(Project project);
     void add_planet();
@@ -67,6 +69,7 @@ private:
     void advance_to(double time);
     void store_checkpoint();
     void record_events();
+    double last_seek_origin_=0;
 };
 
 } // namespace planet_sandbox

@@ -8,7 +8,7 @@
 #include <thread>
 using namespace planet_sandbox;
 int main() {
-    StudioState s(make_solar_system_project(),"v2-test.json");
+    StudioState s(make_solar_system_project(),"celestial-test.json");
     assert(apply_studio_celestial_preset(s,3));
     assert(s.session.project().bodies.size()==3);
     auto input=make_studio_render_input(s);
@@ -31,7 +31,7 @@ int main() {
     assert(std::hypot(s.render.camera.target.x-followed.x,s.render.camera.target.y-followed.y,
                       s.render.camera.target.z-followed.z)<1e-15);
     std::ostringstream saved;write_project(saved,s.session.project_for_save());std::istringstream in(saved.str());
-    StudioState restored(read_project(in),"restored-v2.json");
+    StudioState restored(read_project(in),"restored-celestial.json");
     assert(restored.session.project().units==SimulationUnits::Astronomical && restored.render.true_scale && restored.render.eclipses);
     const auto old=s.session.snapshot().bodies[1].position;
     assert(std::abs(restored.session.snapshot().bodies[1].position.z-old.z)<1e-12);
@@ -50,7 +50,7 @@ int main() {
     assert(begin_studio_velocity_drag(drag,dinput,dframe,handle->tip));
     assert(move_studio_velocity_drag(drag,dinput,dframe,handle->tip));
     assert(std::abs(drag.pending_delta.z)<1e-10);
-    StudioState undo(make_solar_system_project(),"undo-v2.json");
+    StudioState undo(make_solar_system_project(),"undo-celestial.json");
     assert(apply_studio_celestial_preset(undo,3));undo.history.finish();assert(undo_studio_edit(undo));
     assert(undo.session.project().units==SimulationUnits::Teaching && undo.local_extent==0 && !undo.render.true_scale);
     assert(make_studio_render_input(undo).project.view_extent==undo.session.project().view_extent);
@@ -65,5 +65,5 @@ int main() {
     guard.render.camera.target.z=.1;assert(!studio_frame_can_interact(guard));guard.render.camera.target.z=0;
     auto changed=guard.session.project();changed.bodies[0].position.z=.01;
     guard.session.replace_project(changed);assert(!studio_frame_can_interact(guard));
-    std::cout<<"V2 scene presets, eclipse image and 3D follow passed\n";
+    std::cout<<"Celestial scene presets, eclipse image and 3D follow passed\n";
 }

@@ -27,12 +27,25 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
     const auto& config = input.config;
     add(config.width); add(config.height);
     add(config.filter_shading); add(config.preview_mesh); add(config.workers);add(config.true_scale);add(config.eclipses);add(config.tone_mapping);add(config.photographic);add(config.celestial_sky);add(config.exposure_ev);add(config.bloom);add(config.near_clip);add(config.temporal_view);
+    add(config.impact_effects);
+    add(config.texture_filtering);
+    add(config.adaptive_geometry);
+    add(config.preview_light);add(config.light_azimuth);add(config.light_elevation);add(input.reference_project.has_value());
     add(config.camera.yaw); add(config.camera.pitch); add(config.camera.roll); add(config.camera.zoom);
     point(config.camera.target);
     add(state.compare_modes ? state.compare_left : config.sampling);
     add(state.compare_modes ? state.compare_right : config.sampling);
     const auto& snapshot = input.snapshot;
     add(snapshot.time); add(snapshot.bodies.size());
+    add(snapshot.events.size());
+    for(const auto& event:snapshot.events) {
+        add(event.time);text(event.survivor);text(event.absorbed);add(event.contact.has_value());
+        if(event.contact) {
+            const auto& c=*event.contact;
+            point(c.position);point(c.normal);point(c.velocity);point(c.survivor_position);
+            add(c.relative_speed);add(c.survivor_radius);add(c.absorbed_radius);
+        }
+    }
     for (const auto& body : snapshot.bodies) {
         text(body.id); point(body.position); point(body.velocity);
         add(body.mass); add(body.radius);
@@ -53,7 +66,7 @@ std::string measurement_key(const StudioState& state, const StudioRenderInput& i
 void prepare_measurement(StudioState& state, const std::string& key, double now_seconds) {
     auto& result = state.measurement;
     const bool playing = state.demos.active() == DemoPreset::Collision
-        ? state.demos.playing() : state.session.playing();
+        ? state.demos.playing() : state.collision_replay ? state.collision_replay->playing : state.session.playing();
     const bool eligible = !playing && !state.camera_transition &&
         (state.compare_modes || state.inspect_pixel || state.pixel_tab_active);
     if (!eligible) {
@@ -74,7 +87,7 @@ void prepare_measurement(StudioState& state, const std::string& key, double now_
     if (result.waiting && !state.preview_interacting && now_seconds - result.stable_since >=
                            StudioRenderMeasurement::settle_seconds) {
         result.waiting = false;
-        result.running = true;
+        result.running = result.started = true;
     }
 }
 
@@ -107,6 +120,11 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     add(state.compare_modes || state.inspect_pixel || state.pixel_tab_active);
     add(state.render.sampling); add(state.compare_left); add(state.compare_right);
     add(input.config.width); add(input.config.height);
+    add(input.config.impact_effects);
+    add(input.config.texture_filtering);
+    add(input.config.adaptive_geometry);
+    add(input.config.preview_light);add(input.config.light_azimuth);add(input.config.light_elevation);
+    add(input.reference_project.has_value());
     add(input.project.view_extent); add(input.project.display_scale); add(input.project.solar_system);
     add(state.show_reference_orbit);add(input.config.true_scale);add(input.config.eclipses);add(input.config.tone_mapping);add(input.config.photographic);add(input.config.celestial_sky);add(input.config.exposure_ev);add(input.config.bloom);add(input.config.near_clip);
     for (const auto& body : input.project.bodies) {
@@ -115,7 +133,54 @@ std::string context_key(const StudioState& state, const StudioRenderInput& input
     return key;
 }
 
+// Run on the UI thread, only after an explicit request. The frame may be
+// older than the desired camera even when its render context still matches.
+bool apply_difference(StudioState& state, const std::string& desired_key) {
+    auto& diff = state.differences;
+    if (diff.key.empty()) return false;
+    if (!state.compare_modes || diff.key != desired_key) {
+        diff = {};
+        return false;
+    }
+    const auto& cache = state.frame_cache;
+    if (!diff.pending || !cache.frame || cache.preview ||
+        cache.comparison_key != desired_key || state.measurement.running ||
+        (state.measurement.waiting && state.measurement.started)) return false;
+
+    const auto& frame = *cache.frame;
+    if (!cache.displayed_input || !studio_has_comparison_pixels(frame) ||
+        frame.image.width / 2 != cache.displayed_input->config.width ||
+        frame.image.height != cache.displayed_input->config.height) return false;
+    if (!diff.candidates) {
+        diff.candidates = studio_difference_candidates(frame);
+        ++state.difference_scan_count;
+    }
+    diff.pending = false;
+    diff.showing_empty_result = diff.candidates->empty();
+    if (diff.showing_empty_result) return false;
+    const int next = (diff.index + 1) % static_cast<int>(diff.candidates->size());
+    const auto& hit = (*diff.candidates)[next];
+    const int width = frame.image.width / 2;
+    const bool on_right = state.selected_pixel_x >= width && state.selected_pixel_x < frame.image.width &&
+        state.selected_pixel_y >= 0 && state.selected_pixel_y < frame.image.height;
+    select_studio_pixel(state, (on_right ? width : 0) + hit.x, hit.y);
+    diff.index = next;
+    return true;
+}
+
 } // namespace
+
+void request_studio_difference(StudioState& state) {
+    if (!state.compare_modes) return;
+    // Sidebar controls can change after the frontend has prepared this frame.
+    auto key = measurement_key(state, make_studio_render_input(state));
+    auto& diff = state.differences;
+    if (diff.key != key) {
+        diff = {};
+        diff.key = std::move(key);
+    }
+    diff.pending = true;
+}
 
 const RenderFrame& update_studio_frame(StudioState& state, const StudioRenderInput& input,
                                        double now_seconds) {
@@ -125,24 +190,33 @@ const RenderFrame& update_studio_frame(StudioState& state, const StudioRenderInp
     const auto key = measurement_key(state, input);
     prepare_measurement(state, key, now_seconds);
     RenderConfig config = input.config;
+    if (apply_difference(state, key)) {
+        config.trace_x = state.selected_pixel_x;
+        config.trace_y = state.selected_pixel_y;
+    }
     if (result.running) config.trace_process = false;
     const bool needs_process = config.trace_x >= 0 && config.trace_process;
     const bool has_process = cache.frame && cache.frame->trace && cache.frame->trace->process_recorded;
 
     const bool needs_render = !cache.frame || cache.input_key != key || result.running ||
-        cache.trace_x != input.config.trace_x || cache.trace_y != input.config.trace_y ||
+        cache.trace_x != config.trace_x || cache.trace_y != config.trace_y ||
         needs_process != has_process;
     if (needs_render) {
         // The timed image is the displayed image: no extra benchmark render.
         // Alternating sides avoids always giving one method the same execution order.
-        cache.frame = state.compare_modes
+        cache.frame = input.reference_project
+            ? render_comparison_scene(*input.reference_project,input.snapshot,config,
+                config.sampling,config.sampling,result.completed_runs%2!=0,&input.project)
+            : state.compare_modes
             ? render_comparison_scene(input.project, input.snapshot, config,
                 state.compare_left, state.compare_right, result.completed_runs % 2 != 0)
             : render_scene(input.project, input.snapshot, config);
         cache.displayed_input = input;
         cache.input_key = key;
-        cache.trace_x = input.config.trace_x;
-        cache.trace_y = input.config.trace_y;
+        cache.comparison_key = state.compare_modes ? key : std::string{};
+        cache.trace_x = config.trace_x;
+        cache.trace_y = config.trace_y;
+        cache.displayed_input->config = config;
         ++cache.render_count;
         if (result.running) {
             record_measurement(result, *cache.frame);
@@ -185,7 +259,7 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
     }
     pipeline.motion_key = full_key;
     const bool playing = state.demos.active() == DemoPreset::Collision
-        ? state.demos.playing() : state.session.playing();
+        ? state.demos.playing() : state.collision_replay ? state.collision_replay->playing : state.session.playing();
     const bool analysis = state.compare_modes || state.inspect_pixel || state.pixel_tab_active;
     if (playing || state.camera_transition || state.preview_interacting) {
         pipeline.changed_at = now_seconds;
@@ -231,6 +305,9 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
                 cache.displayed_input = std::move(completed->request.input);
                 cache.context_key = context;
                 cache.input_key = completed->request.key;
+                if (completed->request.compare_modes && !completed->request.preview)
+                    cache.comparison_key = std::move(completed->request.measurement_key);
+                else cache.comparison_key.clear();
                 cache.preview = completed->request.preview;
                 ++cache.render_count;
                 pipeline.published = completed->request.serial;
@@ -244,6 +321,10 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
 
     StudioRenderRequest request;
     request.input = input;
+    if (apply_difference(state, full_key)) {
+        request.input.config.trace_x = state.selected_pixel_x;
+        request.input.config.trace_y = state.selected_pixel_y;
+    }
     request.context_key = context;
     request.measurement_key = full_key;
     request.preview = preview;
@@ -259,9 +340,11 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
         request.input.config.sampling = SamplingMode::Single;
         request.input.config.preview_mesh = true;
     }
-    request.key = measurement_key(state, request.input) + context;
-    request.key.append(reinterpret_cast<const char*>(&input.config.trace_x), sizeof(int));
-    request.key.append(reinterpret_cast<const char*>(&input.config.trace_y), sizeof(int));
+    // Only an interactive preview changes image inputs after full_key was built.
+    request.key = preview ? measurement_key(state, request.input) : full_key;
+    request.key += context;
+    request.key.append(reinterpret_cast<const char*>(&request.input.config.trace_x), sizeof(int));
+    request.key.append(reinterpret_cast<const char*>(&request.input.config.trace_y), sizeof(int));
     const bool process = request.input.config.trace_x >= 0 && request.input.config.trace_process;
     request.key.append(reinterpret_cast<const char*>(&process), sizeof(process));
     if (request.key != pipeline.failed_key) pipeline.failed_key.clear();
@@ -273,6 +356,7 @@ const RenderFrame& StudioRenderPipeline::update(StudioState& state,
         pipeline.in_flight = true;
     } else if (request.key == pipeline.failed_key) {
         state.measurement.waiting = state.measurement.running = false;
+        state.differences.pending = false;
     }
 
     if (!cache.frame) {

@@ -15,22 +15,22 @@
 namespace planet_sandbox {
 namespace {
 
-WorldVec3 parse_world_vector(const nlohmann::json& value, bool v2) {
-    if (!value.is_array() || (value.size() != 2 && (!v2 || value.size() != 3))) {
-        throw std::invalid_argument(v2 ? "World vectors must be [x, y] or [x, y, z] arrays" :
-                                         "World vectors must be [x, y] arrays in legacy projects");
+WorldVec3 parse_world_vector(const nlohmann::json& value) {
+    if (!value.is_array() || (value.size() != 2 && value.size() != 3)) {
+        throw std::invalid_argument("World vectors must be [x, y] or [x, y, z] arrays");
     }
     return {value.at(0).get<double>(), value.at(1).get<double>(),
             value.size() == 3 ? value.at(2).get<double>() : 0.0};
 }
 
-nlohmann::json write_world_vector(WorldVec3 value, bool v2) {
-    if (v2) return {value.x, value.y, value.z};
+nlohmann::json write_world_vector(WorldVec3 value, bool extended_schema) {
+    if (extended_schema) return {value.x, value.y, value.z};
     return {value.x, value.y};
 }
 
-bool requires_v2(const Project& project) {
-    if (project.units != SimulationUnits::Teaching || project.epoch_jd != 2451545.0 || project.flexible_catalog) {
+bool requires_extended_schema(const Project& project) {
+    if (project.units != SimulationUnits::Teaching || project.epoch_jd != 2451545.0 || project.flexible_catalog ||
+        project.duration_days > 0 || project.gravitational_constant != 1.0) {
         return true;
     }
     for (const auto& body : project.bodies) {
@@ -66,9 +66,11 @@ Project read_project(std::istream& input) {
     if (!schema.is_number_integer() || (schema != 1 && schema != 2)) {
         throw std::invalid_argument("Unsupported project schema version");
     }
-    const bool v2 = schema == 2;
+    const bool extended_schema = schema == 2;
     Project project;
-    if (v2) {
+    project.duration_days = document.value("duration_days", 0.0);
+    project.gravitational_constant = document.value("gravitational_constant", 1.0);
+    if (extended_schema) {
         const std::string units = document.value("units", "teaching");
         if (units == "astronomical") project.units = SimulationUnits::Astronomical;
         else if (units != "teaching") throw std::invalid_argument("Unknown simulation units: " + units);
@@ -80,6 +82,10 @@ Project read_project(std::istream& input) {
         throw std::invalid_argument("Unknown project type: " + type);
     }
     project.solar_system = type == "solar-system";
+    if (project.duration_days > 0) {
+        project.epoch_jd = document.value("epoch_jd", 0.0);
+        project.units = SimulationUnits::Astronomical;
+    }
     project.view_extent = document.value("view_extent", 5.0);
     project.display_scale = document.value("display_scale", 2.0);
     const bool fixed_solar = project.solar_system && !project.flexible_catalog;
@@ -91,9 +97,9 @@ Project read_project(std::istream& input) {
         body.name = item.value("name", body.id);
         body.mass = item.at("mass").get<double>();
         body.radius = item.at("radius").get<double>();
-        body.position = parse_world_vector(item.at("position"), v2);
-        body.velocity = parse_world_vector(item.at("velocity"), v2);
-        if (v2) {
+        body.position = parse_world_vector(item.at("position"));
+        body.velocity = parse_world_vector(item.at("velocity"));
+        if (extended_schema) {
             body.parent_id = item.value("parent_id", "");
             body.physical_radius = item.value("physical_radius", 0.0);
             body.rotation_period = item.value("rotation_period", 0.0);
@@ -101,7 +107,7 @@ Project read_project(std::istream& input) {
             body.spin_phase_degrees = item.value("spin_phase_degrees", 0.0);
         }
         if (fixed_solar) body.display_radius = item.at("display_radius").get<double>();
-        else if (v2) body.display_radius = item.value("display_radius", 0.0);
+        else if (extended_schema) body.display_radius = item.value("display_radius", 0.0);
         if (project.solar_system || project.flexible_catalog) {
             body.kind = parse_body_kind(fixed_solar ? item.at("kind").get<std::string>() : item.value("kind", "custom"));
             body.design = baseline_design(body.kind);
@@ -133,6 +139,7 @@ Project read_project(std::istream& input) {
                 body.design.cloud_motion = design.value("cloud_motion", body.design.cloud_motion);
                 body.design.ring_tilt_offset = design.value("ring_tilt_offset", body.design.ring_tilt_offset);
                 body.design.surface_detail = design.value("surface_detail", body.design.surface_detail);
+                body.design.surface_roughness = design.value("surface_roughness", body.design.surface_roughness);
                 body.design.atmosphere_density = design.value("atmosphere_density", body.design.atmosphere_density);
                 body.design.cloud_altitude = design.value("cloud_altitude", body.design.cloud_altitude);
                 body.design.cloud_shadow = design.value("cloud_shadow", body.design.cloud_shadow);
@@ -156,6 +163,11 @@ Project read_project(std::istream& input) {
         }
         project.bodies.push_back(std::move(body));
     }
+    // Dated fixed-catalog files written before extended schema omitted explicit parents.
+    if(project.duration_days>0 && fixed_solar) {
+        for(auto& body:project.bodies)
+            if(body.kind!=BodyKind::Sun && body.parent_id.empty())body.parent_id="sun";
+    }
     if(document.contains("experiment")) {
         const auto& run=document.at("experiment");ExperimentRun experiment;
         const auto& version = run.at("version");
@@ -165,7 +177,7 @@ Project read_project(std::istream& input) {
         if (!impulses.is_array()) throw std::invalid_argument("Experiment impulses must be an array");
         for(const auto& item:impulses)
             experiment.impulses.push_back({item.at("time").get<double>(),item.at("body").get<std::string>(),
-                                           parse_world_vector(item.at("delta"), v2)});
+                                           parse_world_vector(item.at("delta"))});
         project.experiment=std::move(experiment);
     }
     validate_project(project);
@@ -174,14 +186,17 @@ Project read_project(std::istream& input) {
 
 void write_project(std::ostream& output, const Project& project) {
     validate_project(project);
-    const bool v2 = requires_v2(project);
+    const bool extended_schema = requires_extended_schema(project);
     nlohmann::json document = {
         {"type", project.solar_system ? "solar-system" : "sandbox"},
         {"view_extent", project.view_extent},
         {"display_scale", project.display_scale},
+        {"epoch_jd", project.epoch_jd},
+        {"duration_days", project.duration_days},
+        {"gravitational_constant", project.gravitational_constant},
         {"bodies", nlohmann::json::array()}
     };
-    if (v2) {
+    if (extended_schema) {
         document["schema_version"] = 2;
         document["units"] = project.units == SimulationUnits::Astronomical ? "astronomical" : "teaching";
         document["epoch_jd"] = project.epoch_jd;
@@ -191,10 +206,10 @@ void write_project(std::ostream& output, const Project& project) {
         const auto& a = body.appearance;
         nlohmann::json item = {
             {"id", body.id}, {"name", body.name}, {"mass", body.mass}, {"radius", body.radius},
-            {"position", write_world_vector(body.position, v2)},
-            {"velocity", write_world_vector(body.velocity, v2)}
+            {"position", write_world_vector(body.position, extended_schema)},
+            {"velocity", write_world_vector(body.velocity, extended_schema)}
         };
-        if (v2) {
+        if (extended_schema) {
             if (!body.parent_id.empty()) item["parent_id"] = body.parent_id;
             if (body.physical_radius != 0.0) item["physical_radius"] = body.physical_radius;
             if (body.rotation_period != 0.0) item["rotation_period"] = body.rotation_period;
@@ -229,6 +244,7 @@ void write_project(std::ostream& output, const Project& project) {
                 {"cloud_motion", body.design.cloud_motion},
                 {"ring_tilt_offset", body.design.ring_tilt_offset},
                 {"surface_detail", body.design.surface_detail},
+                {"surface_roughness", body.design.surface_roughness},
                 {"atmosphere_density", body.design.atmosphere_density},
                 {"cloud_altitude", body.design.cloud_altitude},
                 {"cloud_shadow", body.design.cloud_shadow},
@@ -252,7 +268,7 @@ void write_project(std::ostream& output, const Project& project) {
         document["experiment"]={{"version",run.version},{"playhead",run.playhead},{"impulses",nlohmann::json::array()}};
         for(const auto& impulse:run.impulses)
             document["experiment"]["impulses"].push_back({{"time",impulse.time},{"body",impulse.body},
-                {"delta",write_world_vector(impulse.delta,v2)}});
+                {"delta",write_world_vector(impulse.delta,extended_schema)}});
     }
     output << document.dump(2) << '\n';
     if (!output) throw std::runtime_error("Could not write project JSON");
@@ -267,17 +283,22 @@ void validate_project(const Project& project) {
         throw std::invalid_argument("Unknown simulation units");
     }
     if (!std::isfinite(project.epoch_jd)) throw std::invalid_argument("Epoch must be finite");
+    if (!std::isfinite(project.duration_days) || project.duration_days < 0 || project.duration_days > 365 ||
+        !std::isfinite(project.gravitational_constant) || project.gravitational_constant <= 0 ||
+        (project.duration_days > 0 && project.epoch_jd <= 0)) {
+        throw std::invalid_argument("Invalid dated trajectory duration, epoch or gravitational constant");
+    }
     if (!std::isfinite(project.view_extent) || project.view_extent <= 0 ||
         !std::isfinite(project.display_scale) || project.display_scale <= 0) {
         throw std::invalid_argument("View extent and display scale must be positive finite numbers");
     }
     if(project.experiment) {
         const auto& run=*project.experiment;
-        if(run.version!=1||!std::isfinite(run.playhead)||run.playhead<0||run.playhead>100000||run.impulses.empty()||run.impulses.size()>1024)
+        if(run.version!=1||!std::isfinite(run.playhead)||run.playhead<0||run.playhead>simulation_time_limit(project)||run.impulses.empty()||run.impulses.size()>1024)
             throw std::invalid_argument("Invalid experiment version, playhead or event count");
         double previous=0;
         for(const auto& impulse:run.impulses) {
-            if(!std::isfinite(impulse.time)||impulse.time<previous||impulse.time>100000||
+            if(!std::isfinite(impulse.time)||impulse.time<previous||impulse.time>simulation_time_limit(project)||
                !finite(impulse.delta)||std::hypot(impulse.delta.x,impulse.delta.y,impulse.delta.z)>10000||
                std::none_of(project.bodies.begin(),project.bodies.end(),[&](const auto& b){return b.id==impulse.body;}))
                 throw std::invalid_argument("Invalid experiment impulse");
@@ -354,6 +375,7 @@ void validate_project(const Project& project) {
                 !std::isfinite(d.ring_tilt_offset) || d.ring_tilt_offset < -30.0 ||
                 d.ring_tilt_offset > 30.0 ||
                 !std::isfinite(d.surface_detail) || d.surface_detail < 0.0 || d.surface_detail > 2.0 ||
+                !std::isfinite(d.surface_roughness) || d.surface_roughness < 0.0 || d.surface_roughness > 1.0 ||
                 !std::isfinite(d.atmosphere_density) || d.atmosphere_density < 0.0 || d.atmosphere_density > 2.0 ||
                 !std::isfinite(d.cloud_altitude) || d.cloud_altitude < 0.005 || d.cloud_altitude > 0.06 ||
                 !std::isfinite(d.cloud_shadow) || d.cloud_shadow < 0.0 || d.cloud_shadow > 1.0 ||

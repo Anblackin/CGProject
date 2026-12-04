@@ -18,7 +18,7 @@ void edited(StudioState& state) {
 }
 
 void reset_unit_view(StudioState& s) {
-    const bool physical=s.session.project().units==SimulationUnits::Astronomical;
+    const bool physical=s.session.project().units==SimulationUnits::Astronomical && s.session.project().duration_days<=0;
     s.local_extent=0;s.follow_selected=false;s.design_view=false;s.camera_transition.reset();
     s.render.camera={};if(s.session.project().solar_system)s.render.camera.zoom=.55;
     s.render.true_scale=s.render.eclipses=s.render.celestial_sky=s.render.tone_mapping=physical;
@@ -182,6 +182,8 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         if (state.demos.active() != DemoPreset::None) exit_studio_preset(state);
         state.session=std::move(candidate);
         state.history.reset_saved(state.session.project());
+        state.theoretical_project.reset();
+        state.compare_design=false;state.design_reference.reset();state.design_reference_id.clear();
         state.document_revision = state.session.project_revision();
         state.document_path = target;
         state.checkpoint_document.clear();
@@ -190,9 +192,12 @@ bool load_studio_document(StudioState& state, const std::filesystem::path& path,
         ++state.scene_generation;
         state.camera_transition.reset();
         state.design_view = state.compare_baseline = false;
+        state.overview = StudioOverview::FullSystem;
+        state.simulation_follow_id.clear();
+        state.collision_replay.reset();
         state.render.camera = {};
         state.local_extent=0;state.follow_selected=false;state.pending_delta={};state.prediction.reset();
-        const bool physical=state.session.project().units==SimulationUnits::Astronomical;
+        const bool physical=state.session.project().units==SimulationUnits::Astronomical && state.session.project().duration_days<=0;
         state.render.true_scale=state.render.eclipses=state.render.celestial_sky=state.render.tone_mapping=physical;
         state.render.exposure_ev=0;state.render.photographic=false;state.render.bloom=0;state.render.temporal_view=false;
         if (state.session.project().solar_system) state.render.camera.zoom = 0.55;

@@ -24,6 +24,12 @@ struct Texture {
     std::vector<std::uint8_t> rgba;
     std::vector<TextureMip> mips;
 };
+// Lower-resolution levels exclude the original texture and are immutable after construction.
+struct TextureMipmaps { std::vector<Texture> levels; };
+TextureMipmaps make_texture_mipmaps(const Texture& texture,bool srgb=true);
+std::array<double,4> sample_texture_lod(const Texture& texture,const TextureMipmaps& mipmaps,
+                                       double u,double v,double lod,bool wrap_u=true);
+const TextureMipmaps& solar_mipmaps(BodyKind kind,AssetLayer layer);
 
 Texture load_texture(const std::string& path);
 std::array<double, 4> sample_texture(const Texture& texture, double u, double v,
@@ -33,6 +39,9 @@ std::array<double, 4> sample_texture_filtered(const Texture& texture, double u, 
                                               double lod, bool wrap_u = true);
 double sample_texture_alpha(const Texture& texture, double u, double v, double lod, bool wrap_u = true);
 std::array<double,4> sample_texture_anisotropic(const Texture& texture,double u,double v,Vec2 dx,Vec2 dy);
+// Selective samplers retain the RGBA sampler's filtering and validation semantics.
+double sample_texture_channel(const Texture& texture,double u,double v,int channel,bool wrap_u=true);
+double sample_texture_rgb_mean(const Texture& texture,double u,double v,bool wrap_u=true);
 std::string solar_asset_path(BodyKind kind, AssetLayer layer);
 const Texture& solar_texture(BodyKind kind, AssetLayer layer);
 double solar_height_sample(BodyKind kind, double u, double v);

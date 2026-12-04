@@ -18,7 +18,7 @@ struct Image {
 };
 
 enum class SamplingMode { Single, SSAA4, MSAA4, SSAA16 };
-enum class TraceSurface { Background, Body, Ring, Cloud, Trail, ReferenceTrail, Atmosphere };
+enum class TraceSurface { Background, Body, Ring, Cloud, Trail, ReferenceTrail, Atmosphere, Impact };
 
 struct TraceSample {
     Vec2 position;
@@ -28,7 +28,7 @@ struct TraceSample {
     TraceSurface surface = TraceSurface::Background;
 };
 
-enum class TracePrimitive { Triangle, TrailSegment, Atmosphere };
+enum class TracePrimitive { Triangle, TrailSegment, Atmosphere, Impact };
 enum class TraceDepthTest { NotTested, Passed, Rejected };
 enum class TraceAction { Uncovered, DepthRejected, BackfaceRejected, Transparent, Written, Occluded, InvalidAttributes };
 enum class TraceBlend { Replace, Alpha, CloudBase };
@@ -115,6 +115,11 @@ struct RenderConfig {
     double exposure_ev=0;
     double bloom=0;
     double near_clip=.05;
+    bool impact_effects = true;
+    bool texture_filtering = true;
+    bool adaptive_geometry = true;
+    bool preview_light = false;
+    double light_azimuth = -.66,light_elevation = .67;
 };
 
 struct RenderFrame {
@@ -141,7 +146,7 @@ RenderFrame render_scene(const Project& project, const SceneSnapshot& snapshot,
 double visible_body_radius(const Project& project,const BodySpec& spec,double collision_radius,bool true_scale);
 RenderFrame render_comparison_scene(const Project& project, const SceneSnapshot& snapshot,
                                     const RenderConfig& config, SamplingMode left,
-                                    SamplingMode right, bool right_first = false);
+                                    SamplingMode right, bool right_first = false,const Project* right_project=nullptr);
 
 Image render_preview(const Project& project, const SceneSnapshot& snapshot, int width, int height);
 void write_ppm(std::ostream& output, const Image& image);

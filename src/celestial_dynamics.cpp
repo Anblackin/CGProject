@@ -50,6 +50,7 @@ double eccentric_anomaly(double mean_anomaly, double eccentricity) {
 } // namespace
 
 double gravitational_constant(const Project& project) {
+    if (project.duration_days > 0 || project.gravitational_constant != 1.0) return project.gravitational_constant;
     return project.units == SimulationUnits::Astronomical ? 0.0002959122082855911 : 1.0;
 }
 

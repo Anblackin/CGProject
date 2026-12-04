@@ -53,13 +53,22 @@ static void test_shader_filters_minified_solar_assets() {
     }
     build_texture_mips(stripes, true);
     Appearance a; auto d = baseline_design(BodyKind::Mercury);
-    Material m{a, {}, {}, false}; m.kind = BodyKind::Mercury; m.design = &d;
+    // An emissive fixture isolates filtered texture energy from the rocky BRDF.
+    // Mercury's rough surface intentionally has less than unit diffuse gain.
+    Material m{a, {}, {}, true}; m.kind = BodyKind::Mercury; m.design = &d;
     m.color_map = &stripes; m.light = {0, 0, 1};
     ShaderFootprint f; f.dx = {.25, 0};
     const auto left = shade_fragment(m, .1, .5, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, false, f);
     const auto right = shade_fragment(m, .11, .5, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, false, f);
     assert(std::abs(left.color.r - .5) < .01);
     assert(std::abs(left.color.r - right.color.r) < .01);
+    const auto raw=sample_texture_anisotropic(stripes,.1,.5,f.dx,f.dy);
+    assert(std::abs(std::pow(raw[0],2.2)-.5)<.008);
+    m.emissive=false;
+    const auto lit=shade_fragment(m,.1,.5,{0,0,1},{0,0,1},{0,0,1},false,f);
+    const auto response=rock_surface_reflectance({0,0,1},{0,0,1},{0,0,1},d.surface_roughness,0,0);
+    const double expected=std::pow(raw[0],2.2)*(.025+.975*response.diffuse)+.92*response.specular;
+    assert(std::abs(lit.color.r-expected)<1e-12);
 }
 
 static void test_mesh_cache_reuses_geometry_and_invalidates_sculpt() {

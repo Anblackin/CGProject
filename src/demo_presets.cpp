@@ -1,5 +1,6 @@
 #include "planet_sandbox/demo_presets.h"
 #include "planet_sandbox/solar_system.h"
+#include "planet_sandbox/impact_visual.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +14,13 @@ void DemoPresets::activate(DemoPreset preset, const Project& source) {
     validate_project(source);
     pending_time_=0;
     if (preset == DemoPreset::Collision) {
-        Project copy = source;
+        Project copy = source.duration_days > 0 ? make_solar_system_project() : source;
+        if (source.duration_days > 0) {
+            // Collision demo uses its own teaching units, not dated ephemeris units.
+            for (std::size_t i = 0; i < copy.bodies.size(); ++i)
+                copy.bodies[i].design = source.bodies[i].design;
+        }
+        copy.epoch_jd = 0;
         BodySpec& earth = copy.bodies[3];
         BodySpec& mars = copy.bodies[4];
         earth.position = {4.0, 0.0};
@@ -73,9 +80,12 @@ void DemoPresets::advance(double real_seconds, double speed) {
     pending_time_=std::min(100000.0-now,pending_time_+std::min(real_seconds,100000.0)*speed);
     const double increment=std::min(pending_time_,std::max(.25,.1*speed));
     pending_time_-=increment;
-    if(!collision_simulation_->snapshot().events.empty()){playing_=false;pending_time_=0;return;}
-    collision_simulation_->advance_to(now+increment);
-    if(!collision_simulation_->snapshot().events.empty()||now+increment>=100000){playing_=false;pending_time_=0;}
+    const auto before=collision_simulation_->snapshot();
+    double target=now+increment;
+    if(!before.events.empty())target=std::min(target,before.events.front().time+impact_visual_lifetime);
+    if(target>now)collision_simulation_->advance_to(target);
+    const auto after=collision_simulation_->snapshot();
+    if((!after.events.empty()&&after.time>=after.events.front().time+impact_visual_lifetime)||target>=100000){playing_=false;pending_time_=0;}
 }
 
 void DemoPresets::step(double simulated_seconds) {
@@ -84,9 +94,12 @@ void DemoPresets::step(double simulated_seconds) {
         throw std::invalid_argument("Demo step must be finite and positive");
     }
     pending_time_=0;
-    if (!collision_simulation_->snapshot().events.empty()) { playing_ = false; return; }
-    collision_simulation_->advance_to(collision_simulation_->snapshot().time + simulated_seconds);
-    if (!collision_simulation_->snapshot().events.empty()) playing_ = false;
+    const auto before=collision_simulation_->snapshot();
+    double target=std::min(100000.0,before.time+simulated_seconds);
+    if(!before.events.empty())target=std::min(target,before.events.front().time+impact_visual_lifetime);
+    if(target>before.time)collision_simulation_->advance_to(target);
+    const auto after=collision_simulation_->snapshot();
+    if((!after.events.empty()&&after.time>=after.events.front().time+impact_visual_lifetime)||target>=100000)playing_=false;
 }
 
 void DemoPresets::reset() {

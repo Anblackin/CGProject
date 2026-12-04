@@ -89,10 +89,32 @@ void v2_json_round_trip_preserves_world_state_and_units() {
     rejects([&] { parse(R"({"schema_version":2,"units":"imperial",)" + body_json); },
             "Unknown units were accepted");
     near(parse(R"({"schema_version":2,)" + body_json).bodies.front().position.z, 0, 0,
-         "V2 did not accept a legacy XY array");
+         "Extended schema did not accept a legacy XY array");
     auto invalid = saved;
     invalid.bodies.front().velocity.z = std::numeric_limits<double>::infinity();
     rejects([&] { validate_project(invalid); }, "Nonfinite z velocity was accepted");
+}
+
+void pre_v2_remote_world_vectors_round_trip_without_enabling_v2_metadata() {
+    const std::string legacy = R"("units":"astronomical","flexible_catalog":true,"epoch_jd":1000,
+      "bodies":[{"id":"probe","mass":1,"radius":0.01,"position":[1,2,3],"velocity":[4,5,6],
+      "parent_id":"missing","rotation_period":7}]})";
+    for (const char* prefix : {"{", "{\"schema_version\":1,"}) {
+        const auto imported = parse(prefix + legacy);
+        require(imported.units == SimulationUnits::Teaching && !imported.flexible_catalog &&
+                imported.epoch_jd == 2451545.0 && imported.bodies.front().parent_id.empty() &&
+                imported.bodies.front().rotation_period == 0,
+                "Legacy world-vector import enabled schema-v2 metadata");
+        const auto restored = round_trip(imported);
+        const auto& body = restored.bodies.front();
+        near(body.position.x, 1, 0, "Remote legacy position x did not round-trip");
+        near(body.position.y, 2, 0, "Remote legacy position y did not round-trip");
+        near(body.position.z, 3, 0, "Remote legacy position z did not round-trip");
+        near(body.velocity.x, 4, 0, "Remote legacy velocity x did not round-trip");
+        near(body.velocity.y, 5, 0, "Remote legacy velocity y did not round-trip");
+        near(body.velocity.z, 6, 0, "Remote legacy velocity z did not round-trip");
+        near(Simulation(restored).gravitational_constant(), 1, 0, "Remote legacy import changed teaching gravity");
+    }
 }
 
 void z_impulse_replays_and_appears_in_prediction() {
@@ -395,6 +417,7 @@ int main() {
     try {
         legacy_json_defaults_to_teaching_xy();
         v2_json_round_trip_preserves_world_state_and_units();
+        pre_v2_remote_world_vectors_round_trip_without_enabling_v2_metadata();
         z_impulse_replays_and_appears_in_prediction();
         gravity_and_pair_distances_use_z();
         astronomical_gravity_completes_one_au_orbit();
@@ -417,7 +440,7 @@ int main() {
             }
         }
         if (!review_cases_passed) return 1;
-        std::cout << "V2 dynamics tests passed\n";
+        std::cout << "Celestial dynamics tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

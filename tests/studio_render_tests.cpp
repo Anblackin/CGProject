@@ -5,6 +5,7 @@
 #error Render worker tests require enabled assertions
 #endif
 
+#include <algorithm>
 #include <cassert>
 #include <atomic>
 #include <chrono>
@@ -359,10 +360,189 @@ static void test_expensive_preview_adapts_but_analysis_keeps_resolution() {
     assert(state.frame_cache.displayed_input->config.width==128);
 }
 
+static void test_difference_waits_for_the_published_camera() {
+    auto state = detail_state();
+    state.compare_modes = state.inspect_pixel = true;
+    RenderGate first, second;
+    StudioRenderPipeline pipeline([&](const StudioRenderRequest& r) {
+        if (r.input.config.camera.yaw == 0.1) first.block();
+        else second.block();
+        return render_comparison_scene(r.input.project, r.input.snapshot, r.input.config, r.left, r.right);
+    });
+    state.render.camera.yaw = 0.1;
+    request_studio_difference(state);
+    pipeline.update(state, make_studio_render_input(state), 0);
+    first.wait_until_entered();
+    assert(state.differences.pending && state.difference_scan_count == 0);
+    state.render.camera.yaw = 0.2;
+    pipeline.update(state, make_studio_render_input(state), 0);
+    assert(!state.differences.pending);
+    request_studio_difference(state);
+    first.release();
+    second.wait_until_entered();
+    pipeline.update(state, make_studio_render_input(state), 0);
+    assert(state.frame_cache.displayed_input->config.camera.yaw == 0.1);
+    assert(state.difference_scan_count == 0 && state.differences.pending);
+    second.release();
+    pump_until(pipeline, state, 0, [&] { return state.differences.index == 0; });
+    assert(state.frame_cache.displayed_input->config.camera.yaw == 0.2);
+    assert(state.difference_scan_count == 1 && state.selected_pixel_x < 32);
+}
+
+static void test_difference_and_manual_inspection_share_the_same_trace() {
+    for (int panel : {0, 1}) {
+        auto state = detail_state();
+        state.compare_modes = state.inspect_pixel = true;
+        const int width = state.render.width / 2;
+        state.selected_pixel_x = panel ? width : -1;
+        state.selected_pixel_y = panel ? 0 : -1;
+        auto tick = [&](double now) -> const RenderFrame& {
+            return update_studio_frame(state, make_studio_render_input(state), now);
+        };
+        tick(0);
+        assert(state.difference_scan_count == 0);
+        request_studio_difference(state);
+        request_studio_difference(state);
+        const auto automatic = tick(0);
+        const auto hit = state.differences.candidates->front();
+        const int x = hit.x + panel * width;
+        assert(state.differences.index == 0 && state.difference_scan_count == 1);
+        assert(automatic.trace && automatic.trace->x == x && automatic.trace->y == hit.y);
+        assert(automatic.trace->sampling == automatic.panel_sampling[panel]);
+        // Leave the candidate, then inspect its exact global pixel via the manual path.
+        select_studio_pixel(state, panel * width, (hit.y + 1) % state.render.height);
+        tick(0);
+        assert(state.differences.index == -1);
+        select_studio_pixel(state, x, hit.y);
+        const auto& manual = tick(0);
+        const auto& a = *automatic.trace;
+        const auto& b = *manual.trace;
+        assert(manual.image.rgb == automatic.image.rgb && manual.body_index == automatic.body_index);
+        assert(manual.panel_shade_evaluations == automatic.panel_shade_evaluations);
+        const auto region_a = studio_pixel_region(automatic, a.x, a.y, 9);
+        const auto region_b = studio_pixel_region(manual, b.x, b.y, 9);
+        assert(region_a.x == region_b.x && region_a.y == region_b.y && region_a.size == region_b.size);
+        assert(b.process_recorded && a.process_recorded && b.x == x && b.y == hit.y);
+        assert(b.display_rgb == a.display_rgb && b.sampling == a.sampling &&
+               b.resolved_linear_rgb == a.resolved_linear_rgb && b.events.size() == a.events.size());
+        for (std::size_t i = 0; i < a.events.size(); ++i) {
+            assert(a.events[i].primitive_id == b.events[i].primitive_id &&
+                   a.events[i].samples.size() == b.events[i].samples.size());
+        }
+        request_studio_difference(state);
+        tick(0);
+        assert(state.differences.index == 0);
+        state.pixel_region_size = 25;
+        tick(1); // A timed frame for the same image must retain the candidates.
+        request_studio_difference(state);
+        tick(1);
+        assert(state.measurement.running && state.differences.pending);
+        while (!state.measurement.ready) tick(1);
+        const auto medians = state.measurement.median_ms;
+        tick(1);
+        assert(state.differences.index == 1 && state.difference_scan_count == 1);
+        assert(state.measurement.ready && state.measurement.median_ms == medians);
+        for (std::size_t i = 1; i < state.differences.candidates->size(); ++i) {
+            request_studio_difference(state);
+            tick(1);
+        }
+        assert(state.differences.index == 0 && state.difference_scan_count == 1);
+        const auto before_next = state.frame_cache.render_count;
+        request_studio_difference(state);
+        tick(1);
+        const auto next_count = state.frame_cache.render_count - before_next;
+        const int next_x = state.selected_pixel_x, next_y = state.selected_pixel_y;
+        select_studio_pixel(state, x, hit.y);
+        tick(1);
+        const auto before_manual = state.frame_cache.render_count;
+        select_studio_pixel(state, next_x, next_y);
+        tick(1);
+        assert(next_count == 1 && state.frame_cache.render_count - before_manual == next_count);
+    }
+}
+
+static void test_pending_difference_respects_later_intent_and_caches_empty_results() {
+    auto state = detail_state();
+    state.compare_modes = state.inspect_pixel = true;
+    state.selected_pixel_x = 3;
+    state.selected_pixel_y = 1;
+    auto tick = [&](double now) { update_studio_frame(state, make_studio_render_input(state), now); };
+    tick(0); tick(1);
+    request_studio_difference(state);
+    tick(1);
+    assert(state.differences.pending && state.difference_scan_count == 0);
+    select_studio_pixel(state, 7, 1);
+    while (!state.measurement.ready) tick(1);
+    assert(state.selected_pixel_x == 7 && !state.differences.pending && !state.difference_scan_count);
+    request_studio_difference(state);
+    state.compare_modes = false;
+    tick(1);
+    state.compare_modes = true;
+    state.compare_left = state.compare_right;
+    tick(1);
+    assert(state.differences.key.empty() && !state.difference_scan_count);
+    request_studio_difference(state);
+    tick(1);
+    const auto renders = state.frame_cache.render_count;
+    assert(state.differences.candidates && state.differences.candidates->empty());
+    request_studio_difference(state);
+    tick(1);
+    assert(state.selected_pixel_x == 7 && state.frame_cache.render_count == renders &&
+           state.difference_scan_count == 1);
+    // Shrinking the source can leave the old global trace outside the image.
+    state.selected_pixel_x = 60;
+    state.render.width = 32;
+    tick(1);
+    assert(state.differences.key.empty() && !state.frame_cache.frame->trace);
+    state.compare_left = SamplingMode::Single;
+    request_studio_difference(state);
+    tick(1); tick(1);
+    assert(state.differences.index == 0 && state.selected_pixel_x < 16);
+
+    tick(2); // A new request must remain cancelable throughout the timed runs.
+    request_studio_difference(state);
+    tick(2);
+    assert(state.differences.pending);
+    const int x = state.selected_pixel_x, y = state.selected_pixel_y;
+    const auto scans = state.difference_scan_count;
+    state.differences.dismiss();
+    while (!state.measurement.ready) tick(2);
+    tick(2);
+    assert(!state.differences.is_open() && state.difference_scan_count == scans);
+    assert(state.selected_pixel_x == x && state.selected_pixel_y == y);
+}
+
+static void test_one_difference_reuses_trace() {
+    auto state = detail_state();
+    state.compare_modes = state.inspect_pixel = true;
+    StudioRenderPipeline pipeline([](const StudioRenderRequest& r) {
+        auto frame = render_comparison_scene(r.input.project, r.input.snapshot, r.input.config,
+                                             r.left, r.right);
+        std::fill(frame.image.rgb.begin(), frame.image.rgb.end(), 0);
+        frame.image.rgb.back() = 255;
+        return frame;
+    });
+    request_studio_difference(state);
+    pump_until(pipeline, state, 0, [&] {
+        const auto& t = state.frame_cache.frame->trace;
+        return state.differences.index == 0 && t && t->x == 31 && t->y == 47;
+    });
+    assert(state.differences.candidates->size() == 1);
+    const auto count = state.frame_cache.render_count;
+    request_studio_difference(state);
+    for (int i = 0; i < 3; ++i) pipeline.update(state, make_studio_render_input(state), 0);
+    assert(state.difference_scan_count == 1 && state.frame_cache.render_count == count);
+}
+
+
 int main() {
     std::cerr<<"Adaptive previews\n";
     test_expensive_preview_adapts_but_analysis_keeps_resolution();
     std::cerr<<"Seek and analysis\n";
+    test_difference_waits_for_the_published_camera();
+    test_difference_and_manual_inspection_share_the_same_trace();
+    test_pending_difference_respects_later_intent_and_caches_empty_results();
+    test_one_difference_reuses_trace();
     test_scene_seek_blocks_old_image_and_old_inflight_result();
     test_analysis_keeps_configured_sampling_during_camera_flight();
     test_worker_keeps_ui_free_and_replaces_pending_work();
